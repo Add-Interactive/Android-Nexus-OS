@@ -3,6 +3,51 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.6 — EVERYTHING VISUAL
+
+Jeff's rule after living with v0.5: *"the syslog that opens needs to be
+made into multiple terminal windows with a visual memory display for
+one, what's using memory, and a visual battery window — everything
+needs to be visual as well as text."* v0.6 makes the windows visual
+first, text second — without inventing a single number.
+
+- **Boot constellation** — boot no longer opens one lone syslog window.
+  Three windows now materialize in cascade, each announced in the boot
+  log as it comes up: the **syslog stream**, the **MEMORY window**, and
+  the **BATTERY window**. The window cap rises from 3 to **4** so the
+  constellation plus one window of your own can coexist.
+- **MEMORY window** (`pop mem`, or the drawer's MEMORY entry) — visual
+  first: a **stacked bar of real RAM composition** (USED / CACHED /
+  FREE, partitioned from `/proc/meminfo` the way `free(1)` does, with
+  an `ActivityManager.MemoryInfo` two-segment fallback if the file is
+  unreadable), a **swap bar**, and percentage readouts, refreshing
+  every 2s. Text underneath: totals, *available ≈* (what new apps can
+  still claim), memory-pressure state, and **this launcher's own
+  footprint** (PSS, Java heap, native heap — the one per-process view
+  Android legitimately gives a normal app). **"What's using memory" is
+  handled honestly:** modern Android does not expose other apps' RAM to
+  a normal app, so there is no fake per-app MB list. Instead the window
+  says exactly that, offers a **GRANT USAGE ACCESS** button (system
+  Usage Access settings), and — when that access is granted — lists
+  **recently active apps** from `UsageStatsManager`, labelled in the
+  UI as foreground activity, *not* memory use.
+- **BATTERY window** (`pop batt`, or the drawer's BATTERY entry) —
+  visual first: a big **arc/ring gauge** of real charge % with an
+  animated sweep and a **drain color ramp** (cyan → magenta → amber
+  under 20%, green + a drawn bolt while charging), and a **scrolling
+  charge-history graph** built from real samples taken every 3s while
+  the window is open (this session only — nothing is back-filled).
+  Text readouts update live from the `ACTION_BATTERY_CHANGED`
+  broadcast: status, plug source (AC/USB/wireless), voltage,
+  temperature, health, cell technology.
+- **Syslog goes visual too** — the stream window gains a live
+  **BAT% / RAM-used% spark strip** sampled from the same real device
+  data its text lines report.
+- Everything else from v0.5 is untouched: the Holo Deck core, orbit
+  ring, holo window material, Wi-Fi Tracker app, world backdrop, inset
+  shield, all commands (`help` now lists `pop mem` / `pop batt`, and
+  bare `mem` / `batt` work as shortcuts).
+
 ## v0.5 — HOLO DECK
 
 Jeff handed over creative control: *"a totally new 3d experience…
@@ -223,10 +268,14 @@ export ANDROID_HOME=... JAVA_HOME=...
   hologram-material windows; Wi-Fi Tracker promoted to the OS's first
   full app (selectable networks, connect, signal tracker, channel map)~~
   — **done**
+- ~~v0.6: everything visual as well as text — boot constellation
+  (syslog + memory + battery), visual memory composition with an
+  honest "what's using memory", visual battery gauge + charge
+  history~~ — **done**
 - Still open from the old roadmap: right-side pop-up drawer (widgets / system
   stats), terminal history + autocomplete
-- v0.6: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
-- v0.7: gesture commands, voice command line, widget deck
+- v0.7: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
+- v0.8: gesture commands, voice command line, widget deck
 - More apps for the OS, now that the Tracker set the pattern: a system
   monitor app (gauges + syslog promoted), a world/gallery app
 
@@ -240,5 +289,12 @@ reporting, signal-tracker beeps, parallax feel/thresholds, Ken Burns +
 crossfade performance, and search-window behaviour with the keyboard
 up. Everything was verified at build/package level (signature,
 badging, permissions, bundled images).
+v0.6 additions, also compile/package-verified only: `/proc/meminfo`
+readability (assumed world-readable as on stock Android; every field
+is guarded and the MemoryInfo fallback covers a blocked read), the
+Usage Access check + settings round-trip and the UsageStats list on a
+real device, battery broadcast cadence, and the charge-history graph
+(it samples only while the BATTERY window is open, so a fresh window
+always starts with an empty history — by design).
 
 Part of the Nexus OS family — sibling of the Windows Nexus OS living desktop.

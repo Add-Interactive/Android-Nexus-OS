@@ -42,8 +42,11 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.BufferedReader;
+import java.io.FileReader;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
@@ -69,7 +72,14 @@ import java.util.Random;
  *  signal-tracker mode with dBm history graph + optional beeps (off by
  *  default), and a per-channel congestion map. Real data only, always.
  *  The v0.3 inset shield stays. The old 2D StarfieldView overlay retired
- *  (the GL scene replaces it); its file remains in the tree, unused. */
+ *  (the GL scene replaces it); its file remains in the tree, unused.
+ *  v0.6: Jeff's rule — "everything needs to be visual as well as text."
+ *  Boot now materializes a CONSTELLATION: the syslog stream (with a live
+ *  BAT/RAM spark strip), a MEMORY window (real /proc/meminfo composition
+ *  as a stacked bar + this launcher's own footprint + an honest Usage
+ *  Access path for recent-app activity), and a BATTERY window (animated
+ *  ring gauge + real charge-history graph + full cell readouts). Window
+ *  cap rises to 4 so the constellation plus one user window can coexist. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -94,7 +104,8 @@ public class MainActivity extends Activity {
     private final List<TermWindow> popups = new ArrayList<>();
     private TermWindow searchWindow = null;
     private int popSpawnCount = 0;
-    private static final String[] POP_KINDS = { "syslog", "review", "apps", "eq", "stats" };
+    private static final String[] POP_KINDS = { "syslog", "review", "apps", "eq", "stats", "mem", "batt" };
+    static final int MAX_POPUPS = 4; // v0.6: boot constellation (3) + 1 user window
 
     // orientation sensors — v0.4 drives the 3D parallax depth engine
     private SensorManager sensorMgr;
@@ -409,18 +420,19 @@ public class MainActivity extends Activity {
     };
 
     // ---------- pop-up terminal windows (3D) ----------
-    /** Spawn a floating terminal window (max 3). Search/index windows are
-     *  "special": if the sky is full they evict the oldest ordinary window
-     *  instead of failing. Depths are (re)assigned back-to-front after each
-     *  spawn so the front window always tilts the most. */
+    /** Spawn a floating terminal window (max MAX_POPUPS). Search/index
+     *  windows are "special": if the sky is full they evict the oldest
+     *  ordinary window instead of failing. Depths are (re)assigned
+     *  back-to-front after each spawn so the front window always tilts
+     *  the most. */
     private TermWindow spawnPopup(String kind) {
         boolean special = kind.equals("search") || kind.equals("index");
-        if (popups.size() >= 3) {
-            if (!special) { print("pop: max 3 windows aloft — seal one with ✕ first"); return null; }
+        if (popups.size() >= MAX_POPUPS) {
+            if (!special) { print("pop: max " + MAX_POPUPS + " windows aloft — seal one with ✕ first"); return null; }
             TermWindow victim = null;
             for (TermWindow w : popups) if (w != searchWindow) { victim = w; break; }
             if (victim != null) victim.close();
-            if (popups.size() >= 3) { print("pop: max 3 windows aloft — seal one with ✕ first"); return null; }
+            if (popups.size() >= MAX_POPUPS) { print("pop: max " + MAX_POPUPS + " windows aloft — seal one with ✕ first"); return null; }
         }
         final TermWindow w = new TermWindow(this, kind, popSpawnCount);
         int layerW = popupLayer.getWidth(), layerH = popupLayer.getHeight();
@@ -430,6 +442,8 @@ public class MainActivity extends Activity {
         else if (kind.equals("index")) { winW = dp(320); winH = dp(320); }
         else if (kind.equals("eq")) { winH = dp(185); }
         else if (kind.equals("stats")) { winH = dp(215); }
+        else if (kind.equals("mem")) { winW = dp(330); winH = dp(330); }  // visual composition + text needs the room
+        else if (kind.equals("batt")) { winW = dp(320); winH = dp(320); } // ring gauge + history + readouts
         if (layerW > 0) winW = Math.min(winW, Math.max(dp(220), layerW - dp(16)));
         int left = dp(12) + (popSpawnCount % 3) * dp(26);
         int top = dp(76) + (popSpawnCount % 3) * dp(36);
@@ -483,9 +497,11 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.5", 11, DIM, true));
+        col.addView(tv("╚ system drawers v0.6", 11, DIM, true));
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
         addDrawerItem(col, "▸ WIFI TRACKER", v -> { toggleDrawer(false); spawnPopup("wifi"); });
+        addDrawerItem(col, "▸ MEMORY", v -> { toggleDrawer(false); spawnPopup("mem"); });
+        addDrawerItem(col, "▸ BATTERY", v -> { toggleDrawer(false); spawnPopup("batt"); });
         addDrawerItem(col, "▸ NEXT WORLD", v -> { toggleDrawer(false); cycleWorld(); });
         addDrawerItem(col, "▸ TERMINAL", v -> { toggleDrawer(false); termIn.requestFocus(); });
         addDrawerItem(col, "▸ ANDROID SETTINGS", v -> startActivity(new Intent(Settings.ACTION_SETTINGS)));
@@ -572,6 +588,7 @@ public class MainActivity extends Activity {
             || low.equals("apps") || low.equals("ls") || low.equals("list") || low.equals("hide")
             || low.equals("wifi") || low.equals("world") || low.startsWith("world ")
             || low.equals("core")
+            || low.equals("mem") || low.equals("memory") || low.equals("batt")
             || low.equals("pop") || low.startsWith("pop ");
     }
 
@@ -825,6 +842,62 @@ public class MainActivity extends Activity {
         } catch (Exception ex) { return new long[]{ -1, -1 }; }
     }
 
+    /** Full MemoryInfo (totalMem / availMem / threshold / lowMemory) for
+     *  the MEMORY window, or null if the service read fails. */
+    ActivityManager.MemoryInfo memInfo() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            return mi;
+        } catch (Exception ex) { return null; }
+    }
+
+    /** /proc/meminfo composition for the MEMORY window, in kB:
+     *  [0]=MemTotal [1]=MemFree [2]=MemAvailable [3]=Cached [4]=Buffers
+     *  [5]=SwapTotal [6]=SwapFree — each -1 if the field is missing or
+     *  the file can't be read (caller falls back to MemoryInfo). The
+     *  file is world-readable on stock Android; every field is guarded
+     *  individually so a partial read still yields a partial picture. */
+    long[] procMemKb() {
+        long[] out = new long[7];
+        Arrays.fill(out, -1);
+        BufferedReader br = null;
+        try {
+            br = new BufferedReader(new FileReader("/proc/meminfo"));
+            String line;
+            int found = 0;
+            while ((line = br.readLine()) != null && found < 7) {
+                int colon = line.indexOf(':');
+                if (colon < 0) continue;
+                String key = line.substring(0, colon).trim();
+                int idx = -1;
+                if (key.equals("MemTotal")) idx = 0;
+                else if (key.equals("MemFree")) idx = 1;
+                else if (key.equals("MemAvailable")) idx = 2;
+                else if (key.equals("Cached")) idx = 3;
+                else if (key.equals("Buffers")) idx = 4;
+                else if (key.equals("SwapTotal")) idx = 5;
+                else if (key.equals("SwapFree")) idx = 6;
+                if (idx < 0 || out[idx] >= 0) continue;
+                try {
+                    String num = line.substring(colon + 1).trim().split("\\s+")[0];
+                    out[idx] = Long.parseLong(num);
+                    found++;
+                } catch (Exception ex) { /* unparsable field stays -1 */ }
+            }
+        } catch (Exception ex) { /* fields stay -1; caller falls back */ }
+        finally { if (br != null) { try { br.close(); } catch (Exception ex) { } } }
+        return out;
+    }
+
+    /** The sticky battery intent (full extras) for the BATTERY window,
+     *  or null. Reading the sticky broadcast needs no permission. */
+    Intent batteryIntent() {
+        try { return registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); }
+        catch (Exception ex) { return null; }
+    }
+
     String fmtBytes(long b) {
         if (b < 0) return "?";
         double gb = b / 1073741824.0;
@@ -859,12 +932,13 @@ public class MainActivity extends Activity {
 
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.5 — HOLO DECK",
+            "NEXUS OS v0.6 — HOLO DECK",
             "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them",
             "boot: depth engine ........ " + (sensorOk ? "OK — tilt the phone, windows drift in 3D" : "NO SENSOR — STATIC DEPTH"),
             "boot: inset shield ........ OK — prompt rides above nav + keyboard",
             "boot: holo projectors ..... CALIBRATING",
-            "boot: popup terminals ..... READY ('pop' · 'pop eq' · 'pop stats' · 'wifi')",
+            "boot: popup terminals ..... READY ('pop' · 'pop eq' · 'pop stats' · 'pop mem' · 'pop batt' · 'wifi')",
+            "boot: constellation ....... STANDING BY — syslog + memory + battery, visual + text",
             "boot: wifi tracker ........ APP ONLINE — real contacts only, never faked",
             "boot: app index ........... SEALED",
             "icons stay hidden. type an app name — matches orbit the core + open in a window.",
@@ -884,7 +958,12 @@ public class MainActivity extends Activity {
             }
         }, 280L * 6 + 350);
         glitchTitle();
-        handler.postDelayed(() -> spawnPopup("syslog"), 2900);
+        // v0.6 BOOT CONSTELLATION: three visual+text windows materialize in
+        // cascade (syslog, memory, battery), each announced in the boot log
+        // as it comes up. Cap is 4, so one user window can still join them.
+        handler.postDelayed(() -> { print("boot: constellation ▸ syslog.stream — materializing"); spawnPopup("syslog"); }, 2900);
+        handler.postDelayed(() -> { print("boot: constellation ▸ memory.core — materializing"); spawnPopup("mem"); }, 3500);
+        handler.postDelayed(() -> { print("boot: constellation ▸ power.cell — materializing"); spawnPopup("batt"); }, 4100);
         handler.postDelayed(glitchLoop, 14000 + rng.nextInt(6000));
     }
 
@@ -918,7 +997,7 @@ public class MainActivity extends Activity {
         print("nexus@os:~$ " + cmd);
         String low = cmd.toLowerCase(Locale.US);
         if (low.equals("help")) {
-            print("commands: help · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|wifi] · wifi · world [n] · core · sys · battery · storage · time · clear");
+            print("commands: help · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|mem|batt|wifi] · wifi · world [n] · core · sys · battery · storage · time · clear");
             print("or just type an app name — matches orbit the core and open in a floating window; tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
         } else if (low.equals("core")) {
@@ -942,12 +1021,18 @@ public class MainActivity extends Activity {
             else if (arg.equals("log") || arg.equals("sys") || arg.equals("syslog")) kind = "syslog";
             else if (arg.equals("eq")) kind = "eq";
             else if (arg.equals("stats") || arg.equals("gauges")) kind = "stats";
+            else if (arg.equals("mem") || arg.equals("memory") || arg.equals("ram")) kind = "mem";
+            else if (arg.equals("batt") || arg.equals("battery") || arg.equals("power")) kind = "batt";
             else if (arg.equals("wifi") || arg.equals("tracker")) kind = "wifi";
             else if (arg.isEmpty()) kind = POP_KINDS[popSpawnCount % POP_KINDS.length];
-            else { print("ERR: pop takes [log|code|apps|eq|stats|wifi] — try plain 'pop'"); return; }
+            else { print("ERR: pop takes [log|code|apps|eq|stats|mem|batt|wifi] — try plain 'pop'"); return; }
             spawnPopup(kind);
         } else if (low.equals("wifi")) {
             spawnPopup("wifi");
+        } else if (low.equals("mem") || low.equals("memory")) {
+            spawnPopup("mem");
+        } else if (low.equals("batt")) {
+            spawnPopup("batt");
         } else if (low.equals("world") || low.startsWith("world ")) {
             String arg = low.length() > 6 ? low.substring(6).trim() : "";
             if (arg.isEmpty()) {
@@ -993,7 +1078,7 @@ public class MainActivity extends Activity {
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
             print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
-            print("shell  : Nexus OS v0.5 HOLO DECK · Add Interactive Studio");
+            print("shell  : Nexus OS v0.6 HOLO DECK · Add Interactive Studio");
         } else if (low.equals("about")) {
             print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {

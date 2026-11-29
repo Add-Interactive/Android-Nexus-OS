@@ -1,5 +1,12 @@
 package com.addinteractive.nexusos;
 
+import android.app.AppOpsManager;
+import android.app.usage.UsageStats;
+import android.app.usage.UsageStatsManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -14,7 +21,12 @@ import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Debug;
 import android.os.Handler;
+import android.os.Process;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -62,6 +74,21 @@ import java.util.Locale;
  *   - "search" live app-search results (icons + labels) for the current
  *              terminal input; tap to launch.
  *   - "index"  the full app index as an icon grid, same window style.
+ *   - "mem"    (v0.6) MEMORY: VISUAL stacked bar of real RAM composition
+ *              (/proc/meminfo, MemoryInfo fallback) + swap bar, then text:
+ *              this launcher's own footprint and the active-apps picture.
+ *              Per-app RAM for OTHER apps is not exposed to normal apps
+ *              on modern Android — never faked; the window says so and
+ *              offers the Usage Access settings route, and when that
+ *              access IS granted it lists recently active apps from
+ *              UsageStatsManager, honestly labelled as foreground
+ *              activity, not MB.
+ *   - "batt"   (v0.6) BATTERY: VISUAL ring gauge of real charge % with
+ *              a drain color ramp + a session charge-history graph,
+ *              then full text readouts from the battery broadcast
+ *              (status / plug / voltage / temp / health / tech).
+ *  The syslog window also gained a live BAT/RAM spark strip (v0.6) —
+ *  Jeff's rule: everything visual as well as text.
  *  Drag by the title bar (shadow grows while dragging); ✕ seals it. */
 public class TermWindow extends LinearLayout {
     public interface OnCloseListener { void onClose(TermWindow w); }
@@ -90,6 +117,15 @@ public class TermWindow extends LinearLayout {
     private WifiView wifiView;
     private LinearLayout searchList;
     private TextView searchEmpty;
+
+    // v0.6 visual+text windows (null unless that kind)
+    private SparkView sparkView;   // syslog live BAT/RAM strip
+    private MemView memView;       // memory composition visual
+    private TextView memText;      // memory text block under the visual
+    private TextView memGrantBtn;  // usage-access settings shortcut (mem)
+    private BattView battView;     // battery ring gauge + history visual
+    private TextView battText;     // battery text readouts under the visual
+    private boolean battReceiverOn = false;
 
     // hologram material (v0.5): levitation bob + flicker + light sweep
     private HoloSkinDrawable holoSkin;
@@ -244,6 +280,12 @@ public class TermWindow extends LinearLayout {
             addGaugeRow("RAM USED", ramVal, ramGauge);
             addGaugeRow("STORAGE USED", stoVal, stoGauge);
             addView(smallLabel("segmented gauges · live device values · updates 1s"));
+        } else if (kind.equals("mem")) {
+            body = null; scroll = null;
+            buildMemWindow();
+        } else if (kind.equals("batt")) {
+            body = null; scroll = null;
+            buildBattWindow();
         } else if (kind.equals("wifi")) {
             body = null; scroll = null;
             buildWifiApp();
@@ -279,6 +321,13 @@ public class TermWindow extends LinearLayout {
             addView(gv, new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
             // text kinds: syslog / review / apps
+            if (kind.equals("syslog")) {
+                // v0.6: the stream gets a live visual strip on top —
+                // real battery / RAM bars sampled alongside the text
+                addView(smallLabel("LIVE · BAT% + RAM-USED% · sampled from the device"));
+                sparkView = new SparkView(host, host);
+                addView(sparkView, new LinearLayout.LayoutParams(-1, dp(32)));
+            }
             body = new TextView(host);
             body.setTextSize(10.5f);
             body.setTextColor(MainActivity.GREEN);
@@ -298,6 +347,8 @@ public class TermWindow extends LinearLayout {
             case "eq":     return "ambient-eq";
             case "stats":  return "sys.gauges";
             case "wifi":   return "wifi.tracker — motion scan";
+            case "mem":    return "memory.core — live composition";
+            case "batt":   return "power.cell — live";
             case "search": return "query: ";
             case "index":  return "app index — all targets";
             default:       return kind;
@@ -402,10 +453,14 @@ public class TermWindow extends LinearLayout {
         running = true;
         handler.post(animLoop);
         if (eqView != null) eqView.start();
+        if (sparkView != null) sparkView.start();
+        if (battView != null) battView.start();
         if (wifiView != null) { wifiView.start(); host.onWifiWindowOpened(this); }
         if (kind.equals("stats")) handler.post(statsStep);
         else if (isTextKind()) handler.post(step);
         else if (kind.equals("wifi")) handler.post(wifiTick);
+        else if (kind.equals("mem")) handler.post(memTick);
+        else if (kind.equals("batt")) { registerBattReceiver(); handler.post(battTick); }
     }
 
     public void close() {
@@ -415,10 +470,15 @@ public class TermWindow extends LinearLayout {
         handler.removeCallbacks(step);
         handler.removeCallbacks(statsStep);
         handler.removeCallbacks(wifiTick);
+        handler.removeCallbacks(memTick);
+        handler.removeCallbacks(battTick);
         handler.removeCallbacks(animLoop);
         handler.removeCallbacks(beepStep);
         stopBeeps();
+        unregisterBattReceiver();
         if (eqView != null) eqView.stop();
+        if (sparkView != null) sparkView.stop();
+        if (battView != null) battView.stop();
         if (wifiView != null) { wifiView.stop(); host.onWifiWindowClosed(this); }
         // de-materialize: a strobe dip, then collapse + fade; the host
         // removes the view when the listener fires at the end
@@ -437,7 +497,10 @@ public class TermWindow extends LinearLayout {
         running = false;
         handler.removeCallbacksAndMessages(null);
         stopBeeps();
+        unregisterBattReceiver();
         if (eqView != null) eqView.stop();
+        if (sparkView != null) sparkView.stop();
+        if (battView != null) battView.stop();
         if (wifiView != null) wifiView.stop();
     }
 
@@ -584,6 +647,261 @@ public class TermWindow extends LinearLayout {
             handler.postDelayed(this, 1000);
         }
     };
+
+    // ---------- memory window (v0.6) ----------
+    private void buildMemWindow() {
+        addView(smallLabel("RAM COMPOSITION · REAL DEVICE DATA · REFRESH 2s"));
+        memView = new MemView(host);
+        addView(memView, new LinearLayout.LayoutParams(-1, dp(112)));
+        memText = new TextView(host);
+        memText.setTextSize(10f);
+        memText.setTextColor(MainActivity.PALE);
+        memText.setTypeface(Typeface.MONOSPACE);
+        memText.setPadding(dp(9), dp(2), dp(9), dp(4));
+        memText.setText("reading memory…");
+        ScrollView sv = new ScrollView(host);
+        sv.addView(memText);
+        addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        memGrantBtn = holoButton("GRANT USAGE ACCESS ▸");
+        memGrantBtn.setOnClickListener(v -> {
+            try { host.startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+            catch (Exception ex) { host.termPrint("mem: could not open Usage Access settings from here — Settings > Apps > Special access > Usage access."); }
+        });
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, -2);
+        glp.leftMargin = dp(9); glp.rightMargin = dp(9); glp.bottomMargin = dp(7);
+        addView(memGrantBtn, glp);
+    }
+
+    private final Runnable memTick = new Runnable() {
+        public void run() {
+            if (!running) return;
+            refreshMem();
+            handler.postDelayed(this, 2000);
+        }
+    };
+
+    private void refreshMem() {
+        if (memView == null) return;
+        long[] p = host.procMemKb();
+        android.app.ActivityManager.MemoryInfo mi = host.memInfo();
+        StringBuilder sb = new StringBuilder();
+        if (p[0] > 0) {
+            // partition /proc/meminfo the way free(1) does — no overlap:
+            // USED = total - free - buffers - cached
+            long total = p[0];
+            long free = Math.max(0, p[1]);
+            long cached = Math.max(0, p[3]) + Math.max(0, p[4]);
+            long used = Math.max(0, total - free - cached);
+            float[] fr = { used / (float) total, cached / (float) total, free / (float) total };
+            int[] col = { MainActivity.MAGENTA, MainActivity.CYAN, MainActivity.GREEN };
+            String[] lab = { "USED", "CACHED", "FREE" };
+            float[] sFr = null; int[] sCol = null; String[] sLab = null;
+            if (p[5] > 0) {
+                long sFree = Math.max(0, p[6]);
+                long sUsed = Math.max(0, p[5] - sFree);
+                sFr = new float[]{ sUsed / (float) p[5], sFree / (float) p[5] };
+                sCol = new int[]{ Color.rgb(255, 176, 0), Color.rgb(70, 95, 105) };
+                sLab = new String[]{ "USED", "FREE" };
+            }
+            memView.setData(fr, col, lab, sFr, sCol, sLab);
+            sb.append("TOTAL ").append(host.fmtBytes(total * 1024)).append(" · SOURCE /proc/meminfo\n");
+            sb.append("USED ").append(host.fmtBytes(used * 1024))
+              .append(" · CACHED ").append(host.fmtBytes(cached * 1024))
+              .append(" · FREE ").append(host.fmtBytes(free * 1024)).append('\n');
+            if (p[2] >= 0) sb.append("AVAILABLE ≈ ").append(host.fmtBytes(p[2] * 1024))
+                .append(" — what new apps can still claim\n");
+            if (p[5] > 0) sb.append("SWAP ").append(host.fmtBytes(p[5] * 1024))
+                .append(" TOTAL · ").append(host.fmtBytes(Math.max(0, p[5] - Math.max(0, p[6])) * 1024)).append(" USED\n");
+            else if (p[5] == 0) sb.append("SWAP none configured on this device\n");
+        } else if (mi != null) {
+            long total = mi.totalMem, avail = mi.availMem;
+            long used = Math.max(0, total - avail);
+            float[] fr = { total > 0 ? used / (float) total : 0f, total > 0 ? avail / (float) total : 0f };
+            int[] col = { MainActivity.MAGENTA, MainActivity.GREEN };
+            String[] lab = { "USED", "AVAILABLE" };
+            memView.setData(fr, col, lab, null, null, null);
+            sb.append("TOTAL ").append(host.fmtBytes(total)).append(" · SOURCE ActivityManager\n");
+            sb.append("(/proc/meminfo unreadable here — two-segment fallback)\n");
+            sb.append("USED ").append(host.fmtBytes(used)).append(" · AVAILABLE ").append(host.fmtBytes(avail)).append('\n');
+        } else {
+            sb.append("memory read failed on this device — no data, no guesses.\n");
+        }
+        if (mi != null) {
+            sb.append("PRESSURE ").append(mi.lowMemory ? "⚠ LOW MEMORY" : "NORMAL")
+              .append(" · low threshold ").append(host.fmtBytes(mi.threshold)).append('\n');
+        }
+        // this launcher's own footprint — the one per-process view Android
+        // legitimately gives a normal app
+        try {
+            Debug.MemoryInfo dmi = new Debug.MemoryInfo();
+            Debug.getMemoryInfo(dmi);
+            Runtime rt = Runtime.getRuntime();
+            long heapUsedMb = (rt.totalMemory() - rt.freeMemory()) / 1048576;
+            long heapMaxMb = rt.maxMemory() / 1048576;
+            sb.append("\n— THIS LAUNCHER —\n");
+            sb.append("PSS ≈ ").append(String.format(Locale.US, "%.0f", dmi.getTotalPss() / 1024.0)).append(" MB total\n");
+            sb.append("JAVA HEAP ").append(heapUsedMb).append(" / ").append(heapMaxMb)
+              .append(" MB · NATIVE ").append(String.format(Locale.US, "%.0f", dmi.nativePss / 1024.0)).append(" MB\n");
+        } catch (Exception ex) {
+            sb.append("\nown-process memory read failed\n");
+        }
+        // who's using memory — honestly bounded by what Android exposes
+        sb.append("\n— WHO'S USING MEMORY —\n");
+        sb.append("Android does not expose OTHER apps' RAM to a normal app — ");
+        boolean granted = hasUsageAccess();
+        if (memGrantBtn != null) memGrantBtn.setVisibility(granted ? GONE : VISIBLE);
+        if (granted) {
+            sb.append("so no per-app MB list exists. With Usage Access granted, here is what IS real:\n");
+            sb.append("RECENTLY ACTIVE APPS (foreground activity — NOT memory use):\n");
+            appendUsageList(sb);
+        } else {
+            sb.append("any per-app MB list would be invented, so there isn't one.\n");
+            sb.append("Grant Usage Access (button below) to list recently active apps instead — activity, still not MB.\n");
+        }
+        memText.setText(sb.toString());
+    }
+
+    private boolean hasUsageAccess() {
+        try {
+            AppOpsManager ao = (AppOpsManager) host.getSystemService(Context.APP_OPS_SERVICE);
+            if (ao == null) return false;
+            int mode;
+            if (Build.VERSION.SDK_INT >= 29) {
+                mode = ao.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(), host.getPackageName());
+            } else {
+                mode = ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(), host.getPackageName());
+            }
+            return mode == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception ex) { return false; }
+    }
+
+    private void appendUsageList(StringBuilder sb) {
+        try {
+            UsageStatsManager usm = (UsageStatsManager) host.getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) { sb.append("usage stats service unavailable\n"); return; }
+            long now = System.currentTimeMillis();
+            List<UsageStats> stats = usm.queryUsageStats(
+                UsageStatsManager.INTERVAL_DAILY, now - 24L * 3600 * 1000, now);
+            List<UsageStats> act = new ArrayList<>();
+            if (stats != null) {
+                for (UsageStats u : stats) {
+                    if (u.getLastTimeUsed() > 0 && u.getTotalTimeInForeground() > 0) act.add(u);
+                }
+            }
+            Collections.sort(act, new Comparator<UsageStats>() {
+                public int compare(UsageStats a, UsageStats b) {
+                    return Long.compare(b.getLastTimeUsed(), a.getLastTimeUsed());
+                }
+            });
+            android.content.pm.PackageManager pm = host.getPackageManager();
+            SimpleDateFormat hf = new SimpleDateFormat("HH:mm", Locale.US);
+            int n = 0;
+            for (UsageStats u : act) {
+                if (n >= 7) break;
+                String label;
+                try {
+                    label = pm.getApplicationLabel(
+                        pm.getApplicationInfo(u.getPackageName(), 0)).toString();
+                } catch (Exception ex) { label = u.getPackageName(); }
+                sb.append("▸ ").append(label).append(" · last active ")
+                  .append(hf.format(new Date(u.getLastTimeUsed()))).append('\n');
+                n++;
+            }
+            if (n == 0) sb.append("no app activity recorded in the last 24h\n");
+        } catch (Exception ex) {
+            sb.append("usage stats read failed on this device\n");
+        }
+    }
+
+    // ---------- battery window (v0.6) ----------
+    private void buildBattWindow() {
+        battView = new BattView(host);
+        addView(battView, new LinearLayout.LayoutParams(-1, dp(198)));
+        battText = new TextView(host);
+        battText.setTextSize(10.5f);
+        battText.setTextColor(MainActivity.PALE);
+        battText.setTypeface(Typeface.MONOSPACE);
+        battText.setPadding(dp(9), dp(2), dp(9), dp(4));
+        battText.setText("reading cell…");
+        addView(battText);
+        addView(smallLabel("readouts: live battery broadcast · history samples only while this window is open"));
+        Intent sticky = host.batteryIntent();
+        if (sticky != null) updateBattFromIntent(sticky);
+    }
+
+    private void registerBattReceiver() {
+        if (battReceiverOn || !kind.equals("batt")) return;
+        try {
+            Intent sticky = host.registerReceiver(battReceiver,
+                new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            battReceiverOn = true;
+            if (sticky != null) updateBattFromIntent(sticky);
+        } catch (Exception ex) { /* the 3s sampler still feeds gauge + graph */ }
+    }
+
+    private void unregisterBattReceiver() {
+        if (!battReceiverOn) return;
+        battReceiverOn = false;
+        try { host.unregisterReceiver(battReceiver); } catch (Exception ex) { }
+    }
+
+    private final BroadcastReceiver battReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { updateBattFromIntent(i); }
+    };
+
+    /** History sampler: one real reading every 3s while the window lives.
+     *  The graph therefore covers this session only — by design. */
+    private final Runnable battTick = new Runnable() {
+        public void run() {
+            if (!running) return;
+            if (battView != null) battView.addSample(host.batteryPct());
+            handler.postDelayed(this, 3000);
+        }
+    };
+
+    private void updateBattFromIntent(Intent i) {
+        if (battView == null || battText == null || i == null) return;
+        int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        int pct = (level >= 0 && scale > 0) ? level * 100 / scale : host.batteryPct();
+        int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+        boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+            || status == BatteryManager.BATTERY_STATUS_FULL;
+        battView.setLevel(pct, charging);
+        String statusStr;
+        switch (status) {
+            case BatteryManager.BATTERY_STATUS_CHARGING: statusStr = "CHARGING"; break;
+            case BatteryManager.BATTERY_STATUS_FULL: statusStr = "FULL"; break;
+            case BatteryManager.BATTERY_STATUS_DISCHARGING: statusStr = "DISCHARGING"; break;
+            case BatteryManager.BATTERY_STATUS_NOT_CHARGING: statusStr = "NOT CHARGING"; break;
+            default: statusStr = "UNKNOWN";
+        }
+        int plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+        String plugStr = (plugged & BatteryManager.BATTERY_PLUGGED_AC) != 0 ? "AC"
+            : (plugged & BatteryManager.BATTERY_PLUGGED_USB) != 0 ? "USB"
+            : (plugged & BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 ? "WIRELESS" : "NONE";
+        int mv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+        int temp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+        int health = i.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
+        String healthStr;
+        switch (health) {
+            case BatteryManager.BATTERY_HEALTH_GOOD: healthStr = "GOOD"; break;
+            case BatteryManager.BATTERY_HEALTH_OVERHEAT: healthStr = "OVERHEAT ⚠"; break;
+            case BatteryManager.BATTERY_HEALTH_DEAD: healthStr = "DEAD ⚠"; break;
+            case BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: healthStr = "OVER VOLTAGE ⚠"; break;
+            case BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE: healthStr = "FAILURE ⚠"; break;
+            case BatteryManager.BATTERY_HEALTH_COLD: healthStr = "COLD"; break;
+            default: healthStr = "UNKNOWN";
+        }
+        String tech = i.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
+        battText.setText(
+            "STATUS " + statusStr + " · PLUG " + plugStr + "\n"
+            + "VOLTAGE " + (mv >= 0 ? String.format(Locale.US, "%.2f V", mv / 1000.0) : "?")
+            + " · TEMP " + (temp >= 0 ? String.format(Locale.US, "%.1f°C", temp / 10.0) : "?") + "\n"
+            + "HEALTH " + healthStr + " · CELL " + (tech != null ? tech : "?"));
+    }
 
     // ---------- wifi tracker app ----------
     private TextView holoButton(String text) {
