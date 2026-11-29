@@ -1,0 +1,67 @@
+package com.addinteractive.nexusos;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.view.View;
+import java.util.Random;
+
+/** Animated cinematic background: perspective grid racing toward the viewer,
+ *  star particles, and a slow scanline sweep. Pure device chrome. */
+public class StarfieldView extends View {
+    private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint starPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float[] sx, sy, ss;
+    private final int N = 90;
+    private float phase = 0f;
+    private long last = 0;
+
+    public StarfieldView(Context c) {
+        super(c);
+        sx = new float[N]; sy = new float[N]; ss = new float[N];
+        Random r = new Random(42);
+        for (int i = 0; i < N; i++) { sx[i] = r.nextFloat(); sy[i] = r.nextFloat(); ss[i] = 0.5f + r.nextFloat() * 2f; }
+        gridPaint.setColor(Color.argb(70, 0, 229, 255));
+        gridPaint.setStrokeWidth(1.5f);
+        starPaint.setColor(Color.argb(200, 180, 255, 240));
+        glowPaint.setColor(Color.argb(26, 57, 255, 136));
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        int w = getWidth(), h = getHeight();
+        canvas.drawColor(Color.rgb(2, 6, 8));
+        // horizon glow
+        canvas.drawCircle(w * 0.82f, h * 0.10f, w * 0.55f, glowPaint);
+        // stars (twinkle by phase)
+        for (int i = 0; i < N; i++) {
+            float tw = 0.6f + 0.4f * (float) Math.sin(phase * 2 + i);
+            starPaint.setAlpha((int) (170 * tw));
+            canvas.drawCircle(sx[i] * w, sy[i] * h * 0.7f, ss[i], starPaint);
+        }
+        // perspective floor grid, lower third
+        float horizon = h * 0.72f, cx = w / 2f;
+        for (int i = -8; i <= 8; i++) {
+            canvas.drawLine(cx + i * w * 0.03f, horizon, cx + i * w * 0.22f, h, gridPaint);
+        }
+        for (int i = 0; i < 7; i++) {
+            float t = (float) Math.pow((i + (phase % 1f)) / 7f, 2.2f);
+            float y = horizon + t * (h - horizon);
+            gridPaint.setAlpha(30 + (int) (60 * t));
+            canvas.drawLine(0, y, w, y, gridPaint);
+        }
+        gridPaint.setAlpha(70);
+        // scanline sweep
+        float scanY = ((phase * 0.13f) % 1f) * h;
+        Paint scan = new Paint();
+        scan.setColor(Color.argb(18, 0, 229, 255));
+        canvas.drawRect(0, scanY, w, scanY + h * 0.08f, scan);
+
+        long now = System.currentTimeMillis();
+        if (last == 0) last = now;
+        phase += Math.min(0.05f, (now - last) / 1000f);
+        last = now;
+        postInvalidateDelayed(33);
+    }
+}
