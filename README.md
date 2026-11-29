@@ -3,15 +3,38 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
-Replace your stock home screen with a living command deck:
+## v0.2 — HUD Terminal
 
-- **Cinematic grid world** — animated perspective grid, starfield and scanline sweep behind everything
-- **3D icon system** — your real apps as a staggered, un-tilting 3D icon grid; icons pop in 3D when tapped
-- **Linux-style terminal** — a working command line on your home screen:
-  `help` · `apps` · `open chrome` · `sys` (neofetch-style) · `time` · `battery` · `clear`
-- **Side drawers** — swipe from the left edge (or tap ☰ SYS / the right-edge tab) for the
-  NEXUS CONTROL drawer: settings shortcuts, home-app picker, quick launch
-- **Live HUD** — clock, date and battery, hacker monospace styling throughout
+v0.2 rethinks the home screen: it should look less like a phone and more like a
+hacker terminal wearing a helicopter pilot's heads-up display.
+
+- **Terminal-first home** — the home screen is a full-screen hacker terminal
+  (`nexus@hud:~$`) over the animated grid world. **There is no icon grid on the
+  home screen.** App icons stay hidden until searched for.
+- **Search-to-reveal** — start typing an app name and matching apps appear live
+  above the prompt (icon + label); tap one, or press enter, to launch. Typing
+  `open chrome` works too.
+- **Helicopter HUD overlay** — center reticle with crosshair and ticks, pitch
+  ladder, corner frame brackets, and:
+  - a **compass heading strip** driven by the real device orientation sensor
+    (rotation vector, falling back to accelerometer + magnetometer; degrades to
+    a static `HDG ---` readout when no sensor exists)
+  - an **artificial horizon** that tilts and shifts with real device attitude
+- **Real telemetry only** — clock/date, battery %, device model + Android
+  version, free/total internal storage, total/free RAM, and uptime. No fake
+  numbers anywhere.
+- **Anime hacker vibe** — neon cyan with magenta accents, monospace type,
+  glitch/flicker on the boot sequence, katakana glyphs (ネクサス) in the HUD
+  corners, and the scanline sweep from v0.1.
+- **Terminal commands** — `help` · `open <app>` · `apps` · `hide` · `sys`
+  (neofetch-style) · `battery` · `storage` · `time` · `hud` (toggle the HUD
+  overlay) · `clear`
+- **App index** — `apps` opens a temporary full-grid overlay of every installed
+  app; it dismisses with Back or the `hide` command. The default state is
+  always grid-hidden.
+- **Side drawer** — swipe from the left edge (or tap ☰ SYS / the right-edge
+  tab) for the NEXUS CONTROL drawer: settings shortcuts, home-app picker,
+  quick launch.
 
 ## Install
 
@@ -31,7 +54,10 @@ export ANDROID_HOME=... JAVA_HOME=...
 
 ## Roadmap
 
-- v0.2: right-side pop-up drawer (widgets / system stats), terminal history + autocomplete
+- ~~v0.2: terminal-first home, search-to-reveal icons, pilot HUD with live
+  compass + artificial horizon, real telemetry~~ — **done**
+- v0.2.x (still open from the old roadmap): right-side pop-up drawer
+  (widgets / system stats), terminal history + autocomplete
 - v0.3: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
 - v0.4: gesture commands, voice command line, widget deck
 
