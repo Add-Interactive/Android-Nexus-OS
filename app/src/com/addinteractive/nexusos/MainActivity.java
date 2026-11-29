@@ -51,18 +51,25 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 
-/** Nexus OS v0.4 — the living-world terminal launcher.
- *  Jeff retired the flight HUD: no more reticle/compass/horizon. Instead the
- *  home screen is Gizmo's world — the anime-hacker wallpaper scenes with
- *  Gizmo in them, Ken Burns drifting and crossfading behind a faint
- *  starfield hologram — and the pop-up terminal windows float in 3D space:
- *  real device tilt (the old orientation link, repurposed) drives parallax
- *  rotation/drift per window depth. Windows got visual: an AMBIENT eq, real
- *  bar gauges, and an Aliens-style Wi-Fi motion tracker fed by real
- *  WifiManager scans (never fake contacts). Search results now open inside
- *  their own terminal window instead of a list above the prompt.
- *  The v0.3 inset shield stays: the prompt always rides above the nav bar
- *  and the keyboard. Telemetry stays real. */
+/** Nexus OS v0.5 — HOLO DECK.
+ *  Jeff handed over creative control: "a totally new 3d experience…
+ *  holographic displays that look 3d… blow my mind." So the home screen
+ *  is now a holo deck: Gizmo's living world backdrop (unchanged), and
+ *  floating in it a REAL OpenGL holographic core — wireframe sphere,
+ *  counter-rotating icosahedron heart, three orbit rings, dust particles,
+ *  additive-blended hologram light (HoloCoreView). It levitates, breathes,
+ *  parallaxes with the phone's real tilt, and spins when you drag the
+ *  background. Search matches and the app index ALSO orbit the core as a
+ *  3D icon carousel (OrbitRing) on top of the query-window list.
+ *  Windows are holographic projections now: translucent scanline panels
+ *  that flicker in, levitate, and take a light sweep every ~20s.
+ *  The Wi-Fi tracker became the OS's first full APP: selectable real
+ *  networks, detail panel, CONNECT via WifiNetworkSuggestion (system
+ *  approval, honestly reported), live current-connection readout, a
+ *  signal-tracker mode with dBm history graph + optional beeps (off by
+ *  default), and a per-channel congestion map. Real data only, always.
+ *  The v0.3 inset shield stays. The old 2D StarfieldView overlay retired
+ *  (the GL scene replaces it); its file remains in the tree, unused. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -79,6 +86,9 @@ public class MainActivity extends Activity {
     private FrameLayout drawer, scrim, popupLayer;
     private LinearLayout mainContent;
     private WorldView worldView;
+    private HoloCoreView holoCore;
+    private OrbitRing orbitRing;
+    private boolean coreOn = true;
     private boolean drawerOpen = false;
     private List<AppEntry> apps = new ArrayList<>();
     private final List<TermWindow> popups = new ArrayList<>();
@@ -102,6 +112,10 @@ public class MainActivity extends Activity {
     private long lastScanMs = 0;
     private final List<TermWindow> wifiWindows = new ArrayList<>();
     private boolean scanReceiverRegistered = false;
+    // wifi tracker app: network-suggestion join state (v0.5)
+    private List<android.net.wifi.WifiNetworkSuggestion> lastSuggestions = null;
+    private String pendingSsid = null;
+    private boolean suggFailReceiverRegistered = false;
 
     static class AppEntry {
         String label; Drawable icon; ComponentName comp;
@@ -199,6 +213,7 @@ public class MainActivity extends Activity {
             worldView.setTranslationX(-dR * dp(1) * 0.55f);
             worldView.setTranslationY(dP * dp(1) * 0.40f);
         }
+        if (holoCore != null) holoCore.setParallax(dP, dR);
         if (mainContent != null) {
             mainContent.setTranslationX(dR * dp(1) * 0.16f);
             mainContent.setTranslationY(-dP * dp(1) * 0.10f);
@@ -212,16 +227,24 @@ public class MainActivity extends Activity {
         // deepest layer: Gizmo's living world (wallpaper scenes, Ken Burns)
         worldView = new WorldView(this);
         root.addView(worldView, new FrameLayout.LayoutParams(-1, -1));
-        // hologram layer: the old starfield/grid, now faint over the art
-        StarfieldView holo = new StarfieldView(this);
-        holo.setOverlayMode(true);
-        holo.setClickable(false);
-        root.addView(holo, new FrameLayout.LayoutParams(-1, -1));
+        // HOLO DECK layer: the real OpenGL holographic core floats over the
+        // world art (transparent surface) and under the terminal/windows.
+        // The v0.4 2D starfield overlay retires here — GL replaces it.
+        holoCore = new HoloCoreView(this);
+        holoCore.setClickable(false);
+        if (holoCore.failed()) holoCore.setVisibility(View.GONE);
+        root.addView(holoCore, new FrameLayout.LayoutParams(-1, -1));
 
         mainContent = new LinearLayout(this);
         mainContent.setOrientation(LinearLayout.VERTICAL);
         mainContent.setPadding(dp(16), dp(20), dp(16), dp(10));
         root.addView(mainContent, new FrameLayout.LayoutParams(-1, -1));
+
+        // Orbital icon ring: search/index icons orbit the core on this
+        // layer (above the terminal, below the pop-up windows).
+        orbitRing = new OrbitRing(this);
+        orbitRing.setOnPickListener(e -> { launch(e); sealSearch(); });
+        root.addView(orbitRing, new FrameLayout.LayoutParams(-1, -1));
 
         // Pop-up terminal windows float in their own layer above main content.
         // Empty areas don't consume touches, so the terminal stays tappable.
@@ -236,7 +259,7 @@ public class MainActivity extends Activity {
         Button menuBtn = hudButton("☰ SYS");
         menuBtn.setOnClickListener(v -> toggleDrawer(true));
         hud.addView(menuBtn);
-        hudTitle = tv("  NEXUS OS // WORLD", 17, CYAN, true);
+        hudTitle = tv("  NEXUS OS // HOLO DECK", 17, CYAN, true);
         hudTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         hud.addView(hudTitle, new LinearLayout.LayoutParams(0, -2, 1));
         battView = tv("BAT --%", 12, GREEN, true);
@@ -249,7 +272,7 @@ public class MainActivity extends Activity {
         mainContent.addView(clockView);
         dateView = tv("", 12, DIM, true);
         mainContent.addView(dateView);
-        TextView status = tv("▸ TERMINAL ONLINE · ICONS SEALED — TYPE TO SEARCH · RESULTS OPEN IN A WINDOW", 10.5f, MAGENTA, true);
+        TextView status = tv("▸ HOLO DECK ONLINE · ICONS SEALED — TYPE TO SEARCH · MATCHES ORBIT THE CORE", 10.5f, MAGENTA, true);
         status.setPadding(0, dp(3), 0, dp(2));
         mainContent.addView(status);
         telemetryView = tv("", 10, DIM, true);
@@ -259,7 +282,7 @@ public class MainActivity extends Activity {
         // Terminal panel
         LinearLayout term = new LinearLayout(this);
         term.setOrientation(LinearLayout.VERTICAL);
-        term.setBackgroundColor(Color.argb(205, 1, 12, 14));
+        term.setBackgroundColor(Color.argb(168, 1, 12, 14)); // translucent: the core glows through
         term.setPadding(dp(10), dp(8), dp(10), dp(8));
         mainContent.addView(term, new LinearLayout.LayoutParams(-1, 0, 1));
         termOut = tv("", 11.5f, GREEN, true);
@@ -313,11 +336,22 @@ public class MainActivity extends Activity {
         tab.setOnClickListener(v -> toggleDrawer(true));
         root.addView(tab, tp);
 
-        // Edge swipe: left edge -> open, swipe left -> close
+        // Edge swipe: left edge -> open, swipe left -> close.
+        // Any other horizontal drag on the empty background spins the
+        // holographic core (side effect only — touches are never consumed,
+        // so the drawer gestures and terminal keep working).
         root.setOnTouchListener(new View.OnTouchListener() {
-            float x0;
+            float x0, lastX;
             public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) { x0 = e.getX(); return false; }
+                if (e.getAction() == MotionEvent.ACTION_DOWN) { x0 = e.getX(); lastX = e.getX(); return false; }
+                if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    float dxStep = e.getX() - lastX;
+                    lastX = e.getX();
+                    if (holoCore != null && coreOn && x0 >= dp(28) && Math.abs(dxStep) > 1f) {
+                        holoCore.addSpin(dxStep * 2.0f);
+                    }
+                    return false;
+                }
                 if (e.getAction() == MotionEvent.ACTION_UP) {
                     float dx = e.getX() - x0;
                     if (x0 < dp(28) && dx > dp(60)) toggleDrawer(true);
@@ -391,7 +425,7 @@ public class MainActivity extends Activity {
         final TermWindow w = new TermWindow(this, kind, popSpawnCount);
         int layerW = popupLayer.getWidth(), layerH = popupLayer.getHeight();
         int winW = dp(300), winH = dp(215);
-        if (kind.equals("wifi")) { winW = dp(320); winH = dp(330); }
+        if (kind.equals("wifi")) { winW = dp(330); winH = dp(452); } // the tracker is an app now — it needs the room
         else if (kind.equals("search")) { winW = dp(320); winH = dp(300); }
         else if (kind.equals("index")) { winW = dp(320); winH = dp(320); }
         else if (kind.equals("eq")) { winH = dp(185); }
@@ -411,12 +445,12 @@ public class MainActivity extends Activity {
             popupLayer.removeView(tw);
             popups.remove(tw);
             if (tw == searchWindow) searchWindow = null;
+            if ((tw.kind().equals("search") || tw.kind().equals("index")) && orbitRing != null) orbitRing.hide();
             assignDepths();
         });
-        w.setScaleX(0.85f); w.setScaleY(0.85f); w.setAlpha(0f);
-        w.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220)
-            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
         w.start();
+        w.materialize(); // v0.5: projector flicker-in instead of a plain fade
+        if (kind.equals("index") && orbitRing != null) orbitRing.show(apps);
         if (!kind.equals("search")) print("pop ▸ " + w.getTitleText() + " — drag its title bar · ✕ or Back seals it");
         return w;
     }
@@ -449,7 +483,7 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.4", 11, DIM, true));
+        col.addView(tv("╚ system drawers v0.5", 11, DIM, true));
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
         addDrawerItem(col, "▸ WIFI TRACKER", v -> { toggleDrawer(false); spawnPopup("wifi"); });
         addDrawerItem(col, "▸ NEXT WORLD", v -> { toggleDrawer(false); cycleWorld(); });
@@ -515,10 +549,14 @@ public class MainActivity extends Activity {
             if (w == null) return;
             searchWindow = w;
         }
-        searchWindow.setSearchResults(q, searchApps(q));
+        List<AppEntry> hits = searchApps(q);
+        searchWindow.setSearchResults(q, hits);
+        // v0.5: the top matches also take orbit around the holo core
+        if (orbitRing != null) orbitRing.show(hits);
     }
 
     private void sealSearch() {
+        if (orbitRing != null) orbitRing.hide();
         if (searchWindow != null) {
             TermWindow w = searchWindow;
             searchWindow = null;
@@ -533,6 +571,7 @@ public class MainActivity extends Activity {
             || low.equals("time") || low.equals("date") || low.equals("about")
             || low.equals("apps") || low.equals("ls") || low.equals("list") || low.equals("hide")
             || low.equals("wifi") || low.equals("world") || low.startsWith("world ")
+            || low.equals("core")
             || low.equals("pop") || low.startsWith("pop ");
     }
 
@@ -577,8 +616,24 @@ public class MainActivity extends Activity {
                 scanReceiverRegistered = true;
             } catch (Exception ex) { /* receiver stays unregistered; cached results still work */ }
         }
+        if (!suggFailReceiverRegistered) {
+            try {
+                registerReceiver(suggFailReceiver,
+                    new IntentFilter("android.net.wifi.action.WIFI_NETWORK_SUGGESTION_CONNECTION_FAILURE"));
+                suggFailReceiverRegistered = true;
+            } catch (Exception ex) { /* failure broadcast unavailable — success is still detected live */ }
+        }
         pullScanResults();
     }
+
+    /** Android reports a failed suggestion-join here — surface it honestly. */
+    private final BroadcastReceiver suggFailReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            print("wifi: the system reports the join" + (pendingSsid != null ? " to '" + pendingSsid + "'" : "")
+                + " FAILED — wrong password is the usual cause. The tracker never fakes a link.");
+            pendingSsid = null;
+        }
+    };
 
     private final BroadcastReceiver scanReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -603,6 +658,8 @@ public class MainActivity extends Activity {
 
     /** Render one wifi window from the freshest real state we have. */
     void refreshWifiWindow(TermWindow w) {
+        w.setWifiConnection(wifiConnectionLine()); // real link state, always shown at the top
+        checkPendingConnect();
         if (!wifiPermitted()) { w.setWifiData("DENIED", null, 0); return; }
         if (wifiMgr == null) ensureScanSetup();
         if (wifiMgr == null) { w.setWifiData("WAITING", null, 0); return; }
@@ -612,6 +669,103 @@ public class MainActivity extends Activity {
         long age = System.currentTimeMillis() - lastScanMs;
         if (age > 15000) startWifiScan(); // stale — ask the radio again (throttle may say no; age shown honestly)
         w.setWifiData("OK", lastScan, age);
+    }
+
+    // ---------- wifi tracker app plumbing (v0.5) ----------
+    /** Windows log to the main terminal through here. */
+    void termPrint(String s) { print(s); }
+
+    void manualWifiScan() {
+        if (!wifiPermitted()) { print("wifi: scan needs the Location permission — open the tracker and grant it."); return; }
+        ensureScanSetup();
+        startWifiScan();
+        print("wifi: scan requested — Android throttles scans, so cached contacts may stand for a few seconds.");
+        pushWifiToWindows();
+    }
+
+    void openWifiSettings() {
+        try { startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)); }
+        catch (Exception ex) { print("wifi: could not open Wi-Fi settings from here."); }
+    }
+
+    /** The SSID of the REAL current connection, or null. Never guessed. */
+    String currentSsid() {
+        try {
+            if (wifiMgr == null) return null;
+            android.net.wifi.WifiInfo wi = wifiMgr.getConnectionInfo();
+            if (wi == null || wi.getNetworkId() == -1) return null;
+            String ssid = wi.getSSID();
+            if (ssid == null) return null;
+            if (ssid.startsWith("\"") && ssid.endsWith("\"") && ssid.length() > 1) ssid = ssid.substring(1, ssid.length() - 1);
+            if (ssid.isEmpty() || ssid.equals("<unknown ssid>")) return null;
+            return ssid;
+        } catch (Exception ex) { return null; }
+    }
+
+    /** One-line REAL link readout for the top of the tracker window. */
+    String wifiConnectionLine() {
+        if (!wifiPermitted()) return "LINK · permission denied — tracker dark";
+        if (wifiMgr == null) ensureScanSetup();
+        if (wifiMgr == null) return "LINK · radio unavailable";
+        try { if (!wifiMgr.isWifiEnabled()) return "LINK · wi-fi off"; } catch (Exception ex) { /* keep going */ }
+        try {
+            android.net.wifi.WifiInfo wi = wifiMgr.getConnectionInfo();
+            String ssid = currentSsid();
+            if (wi == null || ssid == null) return "LINK · not connected";
+            int ip = wi.getIpAddress();
+            String ipStr = (ip & 0xff) + "." + ((ip >> 8) & 0xff) + "." + ((ip >> 16) & 0xff) + "." + ((ip >> 24) & 0xff);
+            int ch = WifiView.channelFor(wi.getFrequency());
+            return "LINK ▸ " + ssid + " · " + wi.getRssi() + " dBm · " + wi.getLinkSpeed() + " Mbps · " + ipStr
+                + (ch > 0 ? " · ch " + ch : "") + " (" + wi.getFrequency() + " MHz)";
+        } catch (Exception ex) { return "LINK · not connected"; }
+    }
+
+    /** Join a network via WifiNetworkSuggestion (the modern, targetSdk-36
+     *  path). Android itself shows the approval prompt — we file the
+     *  suggestion, then watch the REAL link state and report the outcome.
+     *  Nothing is ever claimed connected until WifiInfo says so. */
+    void connectWifi(String ssid, String password, String security) {
+        if (Build.VERSION.SDK_INT < 29) {
+            print("wifi: network suggestions need Android 10+ — WI-FI SETTINGS is the route on this device.");
+            return;
+        }
+        if (wifiMgr == null) ensureScanSetup();
+        if (wifiMgr == null) { print("wifi: radio unavailable — cannot file a join request."); return; }
+        try {
+            if (lastSuggestions != null && !lastSuggestions.isEmpty()) {
+                try { wifiMgr.removeNetworkSuggestions(lastSuggestions); } catch (Exception ex) { /* stale set */ }
+            }
+            android.net.wifi.WifiNetworkSuggestion.Builder b =
+                new android.net.wifi.WifiNetworkSuggestion.Builder().setSsid(ssid);
+            if ("WPA3".equals(security) && Build.VERSION.SDK_INT >= 30 && password != null) {
+                b.setWpa3Passphrase(password);
+            } else if (!"OPEN".equals(security) && password != null) {
+                b.setWpa2Passphrase(password);
+            }
+            List<android.net.wifi.WifiNetworkSuggestion> sugs = new ArrayList<>();
+            sugs.add(b.build());
+            int status = wifiMgr.addNetworkSuggestions(sugs);
+            if (status == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS) {
+                lastSuggestions = sugs;
+                pendingSsid = ssid;
+                print("wifi: join request for '" + ssid + "' filed with Android.");
+                print("wifi: approve the system prompt/notification to connect — I'll confirm here only when the link is real.");
+            } else {
+                print("wifi: Android refused the join request (status " + status + ") — WI-FI SETTINGS is the fallback.");
+            }
+        } catch (Exception ex) {
+            print("wifi: join request failed — " + ex.getMessage());
+        }
+    }
+
+    /** A pending suggestion-join is confirmed only by the real link. */
+    private void checkPendingConnect() {
+        if (pendingSsid == null) return;
+        String cur = currentSsid();
+        if (cur != null && cur.equals(pendingSsid)) {
+            print("wifi: CONNECTED ▸ " + wifiConnectionLine());
+            pendingSsid = null;
+        }
     }
 
     private void pushWifiToWindows() {
@@ -705,28 +859,40 @@ public class MainActivity extends Activity {
 
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.4 — LIVING WORLD TERMINAL",
+            "NEXUS OS v0.5 — HOLO DECK",
             "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them",
             "boot: depth engine ........ " + (sensorOk ? "OK — tilt the phone, windows drift in 3D" : "NO SENSOR — STATIC DEPTH"),
             "boot: inset shield ........ OK — prompt rides above nav + keyboard",
+            "boot: holo projectors ..... CALIBRATING",
             "boot: popup terminals ..... READY ('pop' · 'pop eq' · 'pop stats' · 'wifi')",
-            "boot: wifi tracker ........ STANDBY — real contacts only, never faked",
+            "boot: wifi tracker ........ APP ONLINE — real contacts only, never faked",
             "boot: app index ........... SEALED",
-            "icons stay hidden. type an app name — matches open in their own window.",
-            "type 'help' for commands. swipe left edge for SYS drawer."
+            "icons stay hidden. type an app name — matches orbit the core + open in a window.",
+            "drag the background to spin the core. type 'help' for commands."
         };
         for (int i = 0; i < lines.length; i++) {
             final String line = lines[i];
             handler.postDelayed(() -> print(line), 280L * (i + 1));
         }
+        // the HOLO DECK ONLINE moment: the core materializes as the boot lands
+        handler.postDelayed(() -> {
+            if (holoCore != null && coreOn && !holoCore.failed()) {
+                holoCore.materialize();
+                print("◈ HOLO DECK ONLINE — holographic core projected. 'core' toggles it.");
+            } else {
+                print("◈ holo projectors unavailable on this device — deck continues without the core.");
+            }
+        }, 280L * 6 + 350);
         glitchTitle();
         handler.postDelayed(() -> spawnPopup("syslog"), 2900);
         handler.postDelayed(glitchLoop, 14000 + rng.nextInt(6000));
     }
 
-    /** Subtle glitch/flicker on the title while the boot log rolls. */
+    /** Subtle glitch/flicker on the title while the boot log rolls.
+     *  v0.5: the holographic core tears in sync with the title. */
     private void glitchTitle() {
-        final String clean = "  NEXUS OS // WORLD";
+        if (holoCore != null && coreOn) holoCore.triggerGlitch();
+        final String clean = "  NEXUS OS // HOLO DECK";
         final String glyphs = "ネクサスハカー▚▞#%@";
         final Random r = new Random();
         for (int i = 0; i < 14; i++) {
@@ -752,8 +918,22 @@ public class MainActivity extends Activity {
         print("nexus@os:~$ " + cmd);
         String low = cmd.toLowerCase(Locale.US);
         if (low.equals("help")) {
-            print("commands: help · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|wifi] · wifi · world [n] · sys · battery · storage · time · clear");
-            print("or just type an app name — matches open in a floating window; tap one to launch.");
+            print("commands: help · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|wifi] · wifi · world [n] · core · sys · battery · storage · time · clear");
+            print("or just type an app name — matches orbit the core and open in a floating window; tap one to launch.");
+            print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
+        } else if (low.equals("core")) {
+            coreOn = !coreOn;
+            if (holoCore != null) {
+                if (coreOn) {
+                    holoCore.setVisibility(View.VISIBLE);
+                    holoCore.onResume();
+                    holoCore.materialize();
+                } else {
+                    holoCore.onPause();
+                    holoCore.setVisibility(View.GONE);
+                }
+            }
+            print(coreOn ? "holo core ▸ PROJECTED" : "holo core ▸ SEALED — the deck goes dark");
         } else if (low.equals("pop") || low.startsWith("pop ")) {
             String arg = low.equals("pop") ? "" : low.substring(4).trim();
             String kind;
@@ -813,7 +993,7 @@ public class MainActivity extends Activity {
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
             print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
-            print("shell  : Nexus OS v0.4 · Add Interactive Studio");
+            print("shell  : Nexus OS v0.5 HOLO DECK · Add Interactive Studio");
         } else if (low.equals("about")) {
             print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {
@@ -847,6 +1027,7 @@ public class MainActivity extends Activity {
         super.onResume();
         loadApps();
         baseSet = false; // re-baseline the depth engine to the pose in hand
+        if (holoCore != null && coreOn && !holoCore.failed()) holoCore.onResume();
         if (worldView != null) worldView.start();
         if (sensorMgr != null) {
             if (rotSensor != null) sensorMgr.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_UI);
@@ -859,6 +1040,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        if (holoCore != null) holoCore.onPause();
         if (worldView != null) worldView.stop();
         if (sensorMgr != null) sensorMgr.unregisterListener(sensorListener);
     }
@@ -867,6 +1049,10 @@ public class MainActivity extends Activity {
         if (scanReceiverRegistered) {
             try { unregisterReceiver(scanReceiver); } catch (Exception ex) { /* already gone */ }
             scanReceiverRegistered = false;
+        }
+        if (suggFailReceiverRegistered) {
+            try { unregisterReceiver(suggFailReceiver); } catch (Exception ex) { /* already gone */ }
+            suggFailReceiverRegistered = false;
         }
         super.onDestroy();
     }

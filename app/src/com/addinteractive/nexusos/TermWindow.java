@@ -1,15 +1,27 @@
 package com.addinteractive.nexusos;
 
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.net.wifi.ScanResult;
+import android.net.wifi.WifiManager;
 import android.os.Handler;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridView;
 import android.widget.ImageView;
@@ -27,7 +39,16 @@ import java.util.Locale;
 /** A draggable pop-up terminal window that floats in 3D space over the
  *  living world backdrop. Each window carries a depth factor: the host
  *  feeds real device tilt in, and windows at different depths rotate and
- *  drift by different amounts, diorama-style. Flavours:
+ *  drift by different amounts, diorama-style.
+ *  v0.5 HOLO DECK: windows are holographic projections — translucent
+ *  panels with a scanline + light-sweep overlay, subtle alpha flicker,
+ *  a projector flicker-in on spawn (materialize) and flicker-out on
+ *  close, and a gentle idle levitation bob on top of the gyro parallax.
+ *  The wifi flavour grew into the Wi-Fi Tracker APP: selectable real
+ *  networks (blip or row), a detail panel (band/channel/security/EST
+ *  range), CONNECT via WifiNetworkSuggestion, a live signal-tracker
+ *  mode (dBm history graph + optional motion-tracker beeps, OFF by
+ *  default), and a per-channel congestion map. Real data only. Flavours:
  *   - "syslog" streams REAL device telemetry lines with timestamps.
  *   - "review" types out code-looking text (decorative chrome).
  *   - "apps"   scans the REAL installed-app list, one target per line.
@@ -67,9 +88,29 @@ public class TermWindow extends LinearLayout {
     private GaugeView batGauge, ramGauge, stoGauge;
     private TextView batVal, ramVal, stoVal;
     private WifiView wifiView;
-    private TextView wifiList;
     private LinearLayout searchList;
     private TextView searchEmpty;
+
+    // hologram material (v0.5): levitation bob + flicker + light sweep
+    private HoloSkinDrawable holoSkin;
+    private boolean closing = false;
+    private float tiltTX = 0f, tiltTY = 0f;   // stored by applyTilt
+    private float bobPhase = 0f;
+    private long animTick = 0;
+
+    // wifi tracker app state (v0.5)
+    private TextView wifiConn, wifiStatus, wifiDetailTitle, wifiDetailInfo, wifiSigNow;
+    private TextView wifiConnectBtn, wifiTrackBtn, wifiBeepBtn;
+    private LinearLayout wifiListLayout, wifiDetail;
+    private EditText wifiPass;
+    private String wifiState = "WAITING";
+    private List<ScanResult> wifiResults = null;
+    private String selectedBssid = null;
+    private ScanResult selectedResult = null;
+    private String lastRowSignature = "";
+    private boolean trackMode = false;
+    private boolean beepsOn = false;
+    private ToneGenerator toneGen = null;
 
     /** Decorative code-review text (device chrome, not telemetry). */
     private static final String[] CODE = {
@@ -94,7 +135,7 @@ public class TermWindow extends LinearLayout {
         " 162      else searchWindow.setResults(q, searchApps(q));",
         " 163  }",
         "",
-        "// TODO(gizmo): theme packs next — v0.5",
+        "// TODO(gizmo): theme packs next — v0.6",
         "// LGTM · no fake telemetry · no fake networks · ship it",
         "",
     };
@@ -109,11 +150,13 @@ public class TermWindow extends LinearLayout {
         setOrientation(VERTICAL);
         setElevation(dp(14));
         setCameraDistance(1200f * getResources().getDisplayMetrics().density);
+        bobPhase = variant * 1.37f;
         GradientDrawable shell = new GradientDrawable();
-        shell.setColor(Color.argb(238, 3, 14, 18));
+        shell.setColor(Color.argb(206, 3, 16, 21)); // translucent — a projection, not a slab
         shell.setStroke(Math.max(2, dp(1)), accent);
         shell.setCornerRadius(dp(8));
-        setBackground(shell);
+        holoSkin = new HoloSkinDrawable(accent);
+        setBackground(new LayerDrawable(new Drawable[]{ shell, holoSkin }));
 
         // ---- title bar (drag handle) ----
         LinearLayout bar = new LinearLayout(host);
@@ -203,15 +246,7 @@ public class TermWindow extends LinearLayout {
             addView(smallLabel("segmented gauges · live device values · updates 1s"));
         } else if (kind.equals("wifi")) {
             body = null; scroll = null;
-            wifiView = new WifiView(host);
-            addView(wifiView, new LinearLayout.LayoutParams(-1, 0, 1));
-            wifiList = new TextView(host);
-            wifiList.setTextSize(10f);
-            wifiList.setTextColor(MainActivity.PALE);
-            wifiList.setTypeface(Typeface.MONOSPACE);
-            wifiList.setPadding(dp(9), dp(4), dp(9), dp(7));
-            wifiList.setText("tracker warming up…");
-            addView(wifiList, new LinearLayout.LayoutParams(-1, -2));
+            buildWifiApp();
         } else if (kind.equals("search")) {
             body = null; scroll = null;
             searchList = new LinearLayout(host);
@@ -311,17 +346,61 @@ public class TermWindow extends LinearLayout {
     public float depth() { return depth; }
 
     /** Host feeds smoothed device-tilt deltas (degrees, baseline-relative,
-     *  already clamped). Windows tilt and drift proportional to depth. */
+     *  already clamped). Windows tilt and drift proportional to depth.
+     *  Translations are stored so the levitation bob can ride on top. */
     public void applyTilt(float pitchDelta, float rollDelta) {
         setRotationX(-pitchDelta * 0.30f * depth);
         setRotationY(rollDelta * 0.30f * depth);
-        setTranslationX(rollDelta * dp(1) * 0.30f * depth);
-        setTranslationY(-pitchDelta * dp(1) * 0.22f * depth);
+        tiltTX = rollDelta * dp(1) * 0.30f * depth;
+        tiltTY = -pitchDelta * dp(1) * 0.22f * depth;
+        applyTransform();
+    }
+
+    private void applyTransform() {
+        float bob = (float) Math.sin(bobPhase) * dp(2);
+        setTranslationX(tiltTX);
+        setTranslationY(tiltTY + bob);
+    }
+
+    /** Hologram idle loop (~20fps): levitation bob, a rare subtle alpha
+     *  flicker, and the light-sweep phase fed to the skin drawable. */
+    private final Runnable animLoop = new Runnable() {
+        public void run() {
+            if (!running || closing) return;
+            animTick++;
+            bobPhase += 0.055f;
+            applyTransform();
+            // subtle projection flicker: most ticks full alpha, occasional dip
+            if (animTick % 37 == 13) setAlpha(0.93f);
+            else if (animTick % 37 == 14) setAlpha(0.985f);
+            else if (getAlpha() < 0.99f && animTick % 37 != 13) setAlpha(1f);
+            if (holoSkin != null) {
+                long cycle = System.currentTimeMillis() % 20000;
+                holoSkin.setSweep(cycle < 1700 ? cycle / 1700f : -1f);
+            }
+            handler.postDelayed(this, 50);
+        }
+    };
+
+    /** Projector flicker-in: the window scales up from a point while its
+     *  alpha strobes like a hologram locking on. Called by the host
+     *  right after the window is added (replaces the plain fade-in). */
+    public void materialize() {
+        setScaleX(0.55f); setScaleY(0.55f); setAlpha(0f);
+        final int[] steps = { 30, 90, 150, 210, 270, 340 };
+        final float[] alphas = { 0.55f, 0.15f, 0.8f, 0.3f, 0.9f, 1f };
+        for (int i = 0; i < steps.length; i++) {
+            final float a = alphas[i];
+            handler.postDelayed(() -> { if (!closing) setAlpha(a); }, steps[i]);
+        }
+        animate().scaleX(1f).scaleY(1f).setDuration(360)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
     }
 
     public void start() {
         if (running) return;
         running = true;
+        handler.post(animLoop);
         if (eqView != null) eqView.start();
         if (wifiView != null) { wifiView.start(); host.onWifiWindowOpened(this); }
         if (kind.equals("stats")) handler.post(statsStep);
@@ -330,19 +409,89 @@ public class TermWindow extends LinearLayout {
     }
 
     public void close() {
+        if (closing) return;
+        closing = true;
         running = false;
-        handler.removeCallbacksAndMessages(null);
+        handler.removeCallbacks(step);
+        handler.removeCallbacks(statsStep);
+        handler.removeCallbacks(wifiTick);
+        handler.removeCallbacks(animLoop);
+        handler.removeCallbacks(beepStep);
+        stopBeeps();
         if (eqView != null) eqView.stop();
         if (wifiView != null) { wifiView.stop(); host.onWifiWindowClosed(this); }
-        if (closeListener != null) closeListener.onClose(this);
+        // de-materialize: a strobe dip, then collapse + fade; the host
+        // removes the view when the listener fires at the end
+        animate().cancel();
+        animate().alpha(0.25f).setDuration(70).withEndAction(() -> {
+            animate().alpha(0.75f).scaleX(0.92f).scaleY(0.92f).setDuration(60).withEndAction(() -> {
+                animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(130).withEndAction(() -> {
+                    if (closeListener != null) closeListener.onClose(TermWindow.this);
+                }).start();
+            }).start();
+        }).start();
     }
 
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         running = false;
         handler.removeCallbacksAndMessages(null);
+        stopBeeps();
         if (eqView != null) eqView.stop();
         if (wifiView != null) wifiView.stop();
+    }
+
+    /** Scanline + light-sweep + corner-accent skin drawn over the window
+     *  shell: fine horizontal scanlines, magenta corner brackets, and a
+     *  diagonal shine band that passes every ~20s (phase fed by animLoop;
+     *  -1 = no sweep right now). */
+    static class HoloSkinDrawable extends Drawable {
+        private final Paint linePaint = new Paint();
+        private final Paint sweepPaint = new Paint();
+        private final Paint cornerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float sweep = -1f;
+        HoloSkinDrawable(int accent) {
+            linePaint.setColor(Color.argb(16, 0, 229, 255));
+            cornerPaint.setColor(MainActivity.MAGENTA);
+            cornerPaint.setStyle(Paint.Style.STROKE);
+            cornerPaint.setStrokeWidth(3f);
+            sweepPaint.setColor(Color.argb(26, 190, 250, 255));
+        }
+        void setSweep(float phase) {
+            if (phase == sweep) return;
+            sweep = phase;
+            invalidateSelf();
+        }
+        @Override public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.width() <= 0 || b.height() <= 0) return;
+            float step = 6.4f; // fine scanline pitch in px (density-agnostic chrome)
+            for (float y = b.top + step; y < b.bottom; y += step) {
+                canvas.drawLine(b.left, y, b.right, y, linePaint);
+            }
+            // magenta corner accents
+            float c = 14f * 1.6f, m = 3f;
+            canvas.drawLine(b.left + m, b.top + m + c, b.left + m, b.top + m, cornerPaint);
+            canvas.drawLine(b.left + m, b.top + m, b.left + m + c, b.top + m, cornerPaint);
+            canvas.drawLine(b.right - m - c, b.top + m, b.right - m, b.top + m, cornerPaint);
+            canvas.drawLine(b.right - m, b.top + m, b.right - m, b.top + m + c, cornerPaint);
+            canvas.drawLine(b.right - m, b.bottom - m - c, b.right - m, b.bottom - m, cornerPaint);
+            canvas.drawLine(b.right - m, b.bottom - m, b.right - m - c, b.bottom - m, cornerPaint);
+            canvas.drawLine(b.left + m + c, b.bottom - m, b.left + m, b.bottom - m, cornerPaint);
+            canvas.drawLine(b.left + m, b.bottom - m, b.left + m, b.bottom - m - c, cornerPaint);
+            // diagonal light sweep
+            if (sweep >= 0f) {
+                float bandW = b.width() * 0.28f;
+                float x0 = b.left - bandW + (b.width() + 2 * bandW) * sweep;
+                canvas.save();
+                canvas.rotate(18f, b.centerX(), b.centerY());
+                canvas.drawRect(x0, b.top - b.height() * 0.3f, x0 + bandW, b.bottom + b.height() * 0.3f, sweepPaint);
+                canvas.restore();
+            }
+        }
+        @Override public void setAlpha(int alpha) { }
+        @Override public void setColorFilter(ColorFilter cf) { }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
     private boolean isTextKind() {
@@ -436,31 +585,326 @@ public class TermWindow extends LinearLayout {
         }
     };
 
-    // ---------- wifi window ----------
+    // ---------- wifi tracker app ----------
+    private TextView holoButton(String text) {
+        TextView b = new TextView(host);
+        b.setText(text);
+        b.setTextSize(10.5f);
+        b.setTextColor(MainActivity.CYAN);
+        b.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        b.setBackgroundColor(Color.argb(150, 1, 24, 30));
+        b.setPadding(dp(8), dp(6), dp(8), dp(6));
+        b.setGravity(Gravity.CENTER);
+        return b;
+    }
+
+    private void buildWifiApp() {
+        wifiConn = new TextView(host);
+        wifiConn.setTextSize(10f);
+        wifiConn.setTextColor(MainActivity.GREEN);
+        wifiConn.setTypeface(Typeface.MONOSPACE);
+        wifiConn.setPadding(dp(9), dp(6), dp(9), dp(2));
+        wifiConn.setText("LINK · …");
+        addView(wifiConn);
+
+        wifiView = new WifiView(host);
+        wifiView.setOnBlipTapListener(bssid -> selectNetwork(bssid, true));
+        addView(wifiView, new LinearLayout.LayoutParams(-1, dp(168)));
+
+        LinearLayout controls = new LinearLayout(host);
+        controls.setOrientation(HORIZONTAL);
+        controls.setPadding(dp(9), dp(4), dp(9), dp(2));
+        TextView scanBtn = holoButton("SCAN");
+        scanBtn.setOnClickListener(v -> host.manualWifiScan());
+        controls.addView(scanBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView scopeBtn = holoButton("SCOPE");
+        scopeBtn.setOnClickListener(v -> setWifiMode(WifiView.MODE_SCOPE));
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, -2, 1);
+        sblp.leftMargin = dp(6);
+        controls.addView(scopeBtn, sblp);
+        TextView sigBtn = holoButton("SIGNAL");
+        sigBtn.setOnClickListener(v -> {
+            if (selectedBssid == null) { wifiStatus.setText("select a network first — tap a blip or a row below"); return; }
+            setWifiMode(WifiView.MODE_SIGNAL);
+        });
+        LinearLayout.LayoutParams sglp = new LinearLayout.LayoutParams(0, -2, 1);
+        sglp.leftMargin = dp(6);
+        controls.addView(sigBtn, sglp);
+        TextView chBtn = holoButton("CHANNELS");
+        chBtn.setOnClickListener(v -> setWifiMode(WifiView.MODE_CHANNELS));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1);
+        clp.leftMargin = dp(6);
+        controls.addView(chBtn, clp);
+        addView(controls);
+
+        wifiStatus = new TextView(host);
+        wifiStatus.setTextSize(9.5f);
+        wifiStatus.setTextColor(MainActivity.DIM);
+        wifiStatus.setTypeface(Typeface.MONOSPACE);
+        wifiStatus.setPadding(dp(9), dp(2), dp(9), dp(2));
+        wifiStatus.setText("tracker warming up…");
+        addView(wifiStatus);
+
+        // detail panel (hidden until a network is selected)
+        wifiDetail = new LinearLayout(host);
+        wifiDetail.setOrientation(VERTICAL);
+        wifiDetail.setBackgroundColor(Color.argb(120, 24, 2, 18));
+        wifiDetail.setPadding(dp(9), dp(7), dp(9), dp(7));
+        wifiDetail.setVisibility(GONE);
+        wifiDetailTitle = new TextView(host);
+        wifiDetailTitle.setTextSize(13);
+        wifiDetailTitle.setTextColor(MainActivity.PALE);
+        wifiDetailTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        wifiDetail.addView(wifiDetailTitle);
+        wifiDetailInfo = new TextView(host);
+        wifiDetailInfo.setTextSize(10f);
+        wifiDetailInfo.setTextColor(MainActivity.PALE);
+        wifiDetailInfo.setTypeface(Typeface.MONOSPACE);
+        wifiDetail.addView(wifiDetailInfo);
+        wifiSigNow = new TextView(host);
+        wifiSigNow.setTextSize(17);
+        wifiSigNow.setTextColor(MainActivity.GREEN);
+        wifiSigNow.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        wifiSigNow.setVisibility(GONE);
+        wifiDetail.addView(wifiSigNow);
+        wifiPass = new EditText(host);
+        wifiPass.setHint("network password");
+        wifiPass.setHintTextColor(MainActivity.DIM);
+        wifiPass.setTextSize(11);
+        wifiPass.setTextColor(MainActivity.PALE);
+        wifiPass.setTypeface(Typeface.MONOSPACE);
+        wifiPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        wifiPass.setBackgroundColor(Color.argb(120, 1, 24, 30));
+        wifiPass.setPadding(dp(7), dp(5), dp(7), dp(5));
+        wifiDetail.addView(wifiPass, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout actions = new LinearLayout(host);
+        actions.setOrientation(HORIZONTAL);
+        actions.setPadding(0, dp(6), 0, 0);
+        wifiConnectBtn = holoButton("CONNECT");
+        wifiConnectBtn.setOnClickListener(v -> onConnectClicked());
+        actions.addView(wifiConnectBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        wifiTrackBtn = holoButton("TRACK ▸");
+        wifiTrackBtn.setOnClickListener(v -> {
+            if (wifiView.getMode() == WifiView.MODE_SIGNAL) setWifiMode(WifiView.MODE_SCOPE);
+            else setWifiMode(WifiView.MODE_SIGNAL);
+        });
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1);
+        tlp.leftMargin = dp(6);
+        actions.addView(wifiTrackBtn, tlp);
+        TextView settingsBtn = holoButton("WI-FI SETTINGS");
+        settingsBtn.setOnClickListener(v -> host.openWifiSettings());
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(0, -2, 1);
+        wlp.leftMargin = dp(6);
+        actions.addView(settingsBtn, wlp);
+        wifiDetail.addView(actions);
+        wifiBeepBtn = holoButton("BEEPS: OFF");
+        wifiBeepBtn.setVisibility(GONE);
+        wifiBeepBtn.setOnClickListener(v -> toggleBeeps());
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.topMargin = dp(6);
+        wifiDetail.addView(wifiBeepBtn, blp);
+        addView(wifiDetail);
+
+        ScrollView sv = new ScrollView(host);
+        wifiListLayout = new LinearLayout(host);
+        wifiListLayout.setOrientation(VERTICAL);
+        sv.addView(wifiListLayout);
+        addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private void setWifiMode(int mode) {
+        wifiView.setMode(mode);
+        trackMode = mode == WifiView.MODE_SIGNAL;
+        wifiSigNow.setVisibility(trackMode ? VISIBLE : GONE);
+        wifiBeepBtn.setVisibility(trackMode ? VISIBLE : GONE);
+        wifiTrackBtn.setText(trackMode ? "◈ TRACKING" : "TRACK ▸");
+        if (!trackMode) { beepsOn = false; wifiBeepBtn.setText("BEEPS: OFF"); handler.removeCallbacks(beepStep); }
+        if (trackMode && selectedResult != null) {
+            wifiView.addSignalSample(selectedResult.level, displaySsid(selectedResult));
+        }
+    }
+
+    /** Host pushes the REAL current connection (WifiInfo) — never faked. */
+    public void setWifiConnection(String line) {
+        if (wifiConn != null) wifiConn.setText(line);
+    }
+
+    static String displaySsid(ScanResult r) {
+        return (r.SSID == null || r.SSID.isEmpty()) ? "<hidden>" : r.SSID;
+    }
+
+    static String securityOf(ScanResult r) {
+        String caps = r.capabilities == null ? "" : r.capabilities;
+        if (caps.contains("EAP")) return caps.contains("SAE") ? "WPA3-EAP" : "WPA2-EAP";
+        if (caps.contains("SAE")) return "WPA3";
+        if (caps.contains("WPA2")) return "WPA2";
+        if (caps.contains("WPA")) return "WPA";
+        if (caps.contains("WEP")) return "WEP";
+        return "OPEN";
+    }
+
+    /** Free-space path loss range estimate — labelled EST in the UI;
+     *  real range depends on walls and antenna orientation. */
+    static double estDistanceM(int freqMhz, int dbm) {
+        double fspl = 27.55 - 20 * Math.log10(Math.max(1, freqMhz)) + Math.abs(dbm);
+        return Math.pow(10, fspl / 20.0);
+    }
+
+    private void selectNetwork(String bssid, boolean announce) {
+        if (bssid == null || bssid.equals(selectedBssid) && selectedResult != null) {
+            if (bssid != null && bssid.equals(selectedBssid)) { refreshDetail(); return; }
+        }
+        selectedBssid = bssid;
+        selectedResult = findResult(bssid);
+        wifiView.setSelectedBssid(bssid);
+        wifiView.clearSignalHistory();
+        lastRowSignature = ""; // force a row rebuild so the highlight lands
+        refreshDetail();
+        rebuildRows();
+        if (announce && selectedResult != null) {
+            host.termPrint("tracker ▸ locked on " + displaySsid(selectedResult)
+                + " · " + selectedResult.level + " dBm · " + securityOf(selectedResult));
+        }
+    }
+
+    private ScanResult findResult(String bssid) {
+        if (wifiResults == null || bssid == null) return null;
+        for (ScanResult r : wifiResults) if (bssid.equals(r.BSSID)) return r;
+        return null;
+    }
+
+    private void refreshDetail() {
+        if (selectedBssid == null || wifiDetail == null) return;
+        ScanResult r = selectedResult != null ? selectedResult : findResult(selectedBssid);
+        boolean live = r != null;
+        if (live) selectedResult = r;
+        wifiDetail.setVisibility(VISIBLE);
+        if (!live) {
+            wifiDetailTitle.setText("◈ " + selectedBssid);
+            wifiDetailInfo.setText("out of range in the latest scan — showing last lock. Rescan or pick another contact.");
+            return;
+        }
+        wifiDetailTitle.setText("◈ " + displaySsid(r));
+        int ch = WifiView.channelFor(r.frequency);
+        String band = r.frequency < 3000 ? "2.4 GHz" : r.frequency > 4900 ? "5 GHz" : r.frequency + " MHz band";
+        int quality = WifiManager.calculateSignalLevel(r.level, 100);
+        double dist = estDistanceM(r.frequency, r.level);
+        String distStr = dist < 10 ? String.format(Locale.US, "%.1f m", dist)
+                       : dist < 100 ? String.format(Locale.US, "%.0f m", dist) : "100+ m";
+        String sec = securityOf(r);
+        wifiDetailInfo.setText(
+            "BSSID " + r.BSSID + "\n"
+            + "BAND " + band + " · CH " + (ch > 0 ? ch : "?") + " · " + r.frequency + " MHz\n"
+            + "SIG " + r.level + " dBm · QUALITY " + quality + "%\n"
+            + "SEC " + sec + " · RANGE ≈ " + distStr + " EST (free-space model)");
+        boolean connected = displaySsid(r).equals(host.currentSsid());
+        boolean enterprise = sec.contains("EAP");
+        wifiPass.setVisibility(!sec.equals("OPEN") && !enterprise && !connected ? VISIBLE : GONE);
+        wifiConnectBtn.setText(connected ? "CONNECTED ✓" : enterprise ? "ENTERPRISE" : "CONNECT");
+        if (trackMode) wifiSigNow.setText(r.level + " dBm");
+    }
+
+    private void onConnectClicked() {
+        if (selectedResult == null) return;
+        ScanResult r = selectedResult;
+        String sec = securityOf(r);
+        if (displaySsid(r).equals(host.currentSsid())) {
+            host.termPrint("wifi: already connected to " + displaySsid(r) + " — that's the live link at the top of the tracker.");
+            return;
+        }
+        if (sec.contains("EAP")) {
+            host.termPrint("wifi: " + displaySsid(r) + " is an enterprise network — Android won't join it from a suggestion. Use WI-FI SETTINGS.");
+            return;
+        }
+        if (sec.equals("WEP")) {
+            host.termPrint("wifi: " + displaySsid(r) + " uses legacy WEP — suggestions can't join WEP. Use WI-FI SETTINGS.");
+            return;
+        }
+        String pw = null;
+        if (!sec.equals("OPEN")) {
+            pw = wifiPass.getText().toString();
+            if (pw.isEmpty()) {
+                host.termPrint("wifi: type the password for " + displaySsid(r) + " in the tracker panel first.");
+                wifiPass.requestFocus();
+                return;
+            }
+        }
+        host.connectWifi(displaySsid(r), pw, sec);
+    }
+
+    private void rebuildRows() {
+        if (wifiListLayout == null || wifiResults == null) return;
+        wifiListLayout.removeAllViews();
+        List<ScanResult> sorted = new ArrayList<>(wifiResults);
+        Collections.sort(sorted, new Comparator<ScanResult>() {
+            public int compare(ScanResult a, ScanResult b) { return b.level - a.level; }
+        });
+        for (final ScanResult r : sorted) {
+            final boolean sel = r.BSSID != null && r.BSSID.equals(selectedBssid);
+            LinearLayout row = new LinearLayout(host);
+            row.setOrientation(HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundColor(sel ? Color.argb(90, 255, 45, 149) : Color.argb(40, 0, 229, 255));
+            row.setPadding(dp(8), dp(5), dp(8), dp(5));
+            LinearLayout colL = new LinearLayout(host);
+            colL.setOrientation(VERTICAL);
+            TextView name = new TextView(host);
+            name.setText((sel ? "◈ " : "▸ ") + displaySsid(r));
+            name.setTextSize(12);
+            name.setTextColor(sel ? MainActivity.PALE : MainActivity.PALE);
+            name.setTypeface(Typeface.MONOSPACE, sel ? Typeface.BOLD : Typeface.NORMAL);
+            colL.addView(name);
+            int ch = WifiView.channelFor(r.frequency);
+            TextView sub = new TextView(host);
+            sub.setText(r.level + " dBm · ch " + (ch > 0 ? ch : "?") + " · " + securityOf(r)
+                + " · " + (r.frequency < 3000 ? "2.4G" : "5G"));
+            sub.setTextSize(9.5f);
+            sub.setTextColor(MainActivity.DIM);
+            sub.setTypeface(Typeface.MONOSPACE);
+            colL.addView(sub);
+            row.addView(colL, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView q = new TextView(host);
+            q.setText(WifiManager.calculateSignalLevel(r.level, 100) + "%");
+            q.setTextSize(11);
+            q.setTextColor(r.level >= -58 ? MainActivity.GREEN : r.level >= -72 ? MainActivity.CYAN : MainActivity.DIM);
+            q.setTypeface(Typeface.MONOSPACE);
+            row.addView(q);
+            row.setOnClickListener(v -> selectNetwork(r.BSSID, true));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = dp(3);
+            wifiListLayout.addView(row, rlp);
+        }
+    }
+
     /** Host pushes state + real scan data in through here. state is one of
      *  OK / DENIED / OFF / WAITING — the window renders it honestly. */
     public void setWifiData(String state, List<ScanResult> results, long scanAgeMs) {
         if (wifiView == null) return;
+        wifiState = state;
         if (state.equals("DENIED")) {
             wifiView.setBlips(null);
-            wifiList.setText("⚠ PERMISSION DENIED — the tracker needs Location permission "
+            wifiResults = null;
+            wifiStatus.setText("⚠ PERMISSION DENIED — the tracker needs Location permission "
                 + "(Android gates Wi-Fi scans behind it). Grant it in Settings > Apps > Nexus OS, "
-                + "then run 'wifi' again. No networks are shown without real scan data.");
+                + "then tap SCAN. No networks are shown without real scan data.");
             return;
         }
         if (state.equals("OFF")) {
             wifiView.setBlips(null);
-            wifiList.setText("⚠ WI-FI IS OFF — turn Wi-Fi on and the tracker will pick up real contacts.");
+            wifiResults = null;
+            wifiStatus.setText("⚠ WI-FI IS OFF — turn Wi-Fi on and the tracker will pick up real contacts.");
             return;
         }
         if (results == null || results.isEmpty()) {
             wifiView.setBlips(null);
-            wifiList.setText(state.equals("WAITING")
+            wifiResults = null;
+            wifiStatus.setText(state.equals("WAITING")
                 ? "sweeping… waiting for the radio's first real scan"
                 : "0 contacts in range. (If Location services are off, Android returns empty "
                   + "scans even with permission granted.)");
             return;
         }
+        wifiResults = results;
         List<ScanResult> sorted = new ArrayList<>(results);
         Collections.sort(sorted, new Comparator<ScanResult>() {
             public int compare(ScanResult a, ScanResult b) { return b.level - a.level; }
@@ -468,7 +912,7 @@ public class TermWindow extends LinearLayout {
         List<WifiView.Blip> blips = new ArrayList<>();
         for (ScanResult r : sorted) {
             WifiView.Blip b = new WifiView.Blip();
-            b.ssid = (r.SSID == null || r.SSID.isEmpty()) ? "<hidden>" : r.SSID;
+            b.ssid = displaySsid(r);
             b.bssid = r.BSSID;
             b.level = r.level;
             b.freq = r.frequency;
@@ -477,32 +921,83 @@ public class TermWindow extends LinearLayout {
             blips.add(b);
         }
         wifiView.setBlips(blips);
-        StringBuilder sb = new StringBuilder();
-        sb.append(sorted.size()).append(" contacts · scan ")
-          .append(scanAgeMs < 1500 ? "just now" : (scanAgeMs / 1000) + "s old")
-          .append(" · range = signal · bearing n/a\n");
-        int n = Math.min(sorted.size(), 6);
-        for (int i = 0; i < n; i++) {
-            ScanResult r = sorted.get(i);
-            String ssid = (r.SSID == null || r.SSID.isEmpty()) ? "<hidden>" : r.SSID;
-            int ch = r.frequency >= 2400 && r.frequency <= 2500 ? (r.frequency - 2407) / 5
-                   : r.frequency >= 5000 && r.frequency < 5900 ? (r.frequency - 5000) / 5 : 0;
-            sb.append(String.format(Locale.US, "▸ %-18s %4d dBm%s", trim(ssid, 18), r.level,
-                ch > 0 ? " · ch " + ch : ""));
-            if (i < n - 1) sb.append('\n');
+        // channel congestion from the same real data
+        int[] c24 = new int[13];
+        java.util.TreeMap<Integer, Integer> c5 = new java.util.TreeMap<>();
+        for (ScanResult r : sorted) {
+            int ch = WifiView.channelFor(r.frequency);
+            if (r.frequency < 3000) { if (ch >= 1 && ch <= 13) c24[ch - 1]++; }
+            else if (ch > 0) { Integer cur = c5.get(ch); c5.put(ch, cur == null ? 1 : cur + 1); }
         }
-        if (sorted.size() > n) sb.append("\n  … +").append(sorted.size() - n).append(" weaker contacts");
-        wifiList.setText(sb.toString());
+        int[] ch5List = new int[c5.size()];
+        int[] ch5Counts = new int[c5.size()];
+        int ci = 0;
+        for (java.util.Map.Entry<Integer, Integer> e : c5.entrySet()) {
+            ch5List[ci] = e.getKey(); ch5Counts[ci] = e.getValue(); ci++;
+        }
+        wifiView.setChannelData(c24, ch5List, ch5Counts);
+        wifiStatus.setText(sorted.size() + " contacts · scan "
+            + (scanAgeMs < 1500 ? "just now" : (scanAgeMs / 1000) + "s old")
+            + " · sorted by signal · range = signal · bearing n/a");
+        // rebuild rows only when the contact set actually changed (keeps
+        // scroll position + password field stable between refreshes)
+        StringBuilder sig = new StringBuilder();
+        for (ScanResult r : sorted) sig.append(r.BSSID).append(':').append(r.level / 4).append(';');
+        if (!sig.toString().equals(lastRowSignature)) {
+            lastRowSignature = sig.toString();
+            rebuildRows();
+        }
+        // live-update the selection: detail values + signal tracking sample
+        if (selectedBssid != null) {
+            ScanResult cur = findResult(selectedBssid);
+            if (cur != null) {
+                selectedResult = cur;
+                refreshDetail();
+                wifiView.addSignalSample(cur.level, displaySsid(cur));
+            }
+        }
     }
 
-    private String trim(String s, int max) {
-        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
+    // ---------- motion-tracker beeps (OFF by default; user enables) ----------
+    private void toggleBeeps() {
+        beepsOn = !beepsOn;
+        wifiBeepBtn.setText(beepsOn ? "BEEPS: ON" : "BEEPS: OFF");
+        if (beepsOn) {
+            host.termPrint("tracker: signal beeps ON — faster beeps = stronger signal. Toggle again to mute.");
+            if (toneGen == null) {
+                try { toneGen = new ToneGenerator(AudioManager.STREAM_MUSIC, 70); }
+                catch (Exception ex) { beepsOn = false; wifiBeepBtn.setText("BEEPS: OFF"); host.termPrint("tracker: audio unavailable on this device — beeps off."); return; }
+            }
+            handler.post(beepStep);
+        } else {
+            handler.removeCallbacks(beepStep);
+        }
+    }
+
+    private final Runnable beepStep = new Runnable() {
+        public void run() {
+            if (!running || closing || !beepsOn || !trackMode) return;
+            if (toneGen != null && selectedResult != null) {
+                try { toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 60); } catch (Exception ex) { /* audio busy */ }
+                int lvl = Math.max(-92, Math.min(-38, selectedResult.level));
+                long delay = 170 + (long) ((-38 - lvl) * 16.5); // -38dBm→~170ms, -92dBm→~1060ms
+                handler.postDelayed(this, delay);
+            } else {
+                handler.postDelayed(this, 500);
+            }
+        }
+    };
+
+    private void stopBeeps() {
+        beepsOn = false;
+        handler.removeCallbacks(beepStep);
+        if (toneGen != null) { try { toneGen.release(); } catch (Exception ex) { } toneGen = null; }
     }
 
     private final Runnable wifiTick = new Runnable() {
         public void run() {
             if (!running) return;
-            host.refreshWifiWindow(TermWindow.this); // re-render list w/ fresh age; rescans if stale
+            host.refreshWifiWindow(TermWindow.this); // re-render w/ fresh age; rescans if stale
             handler.postDelayed(this, 2000);
         }
     };

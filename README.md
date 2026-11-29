@@ -3,6 +3,85 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.5 — HOLO DECK
+
+Jeff handed over creative control: *"a totally new 3d experience…
+holographic displays that look 3d… like it's in the future 200 years
+from now… get super creative and blow my mind."* And mid-build he
+promoted the Wi-Fi tracker: *"it's going to be our first app in our OS,
+so it needs to do everything and more."* v0.5 is that build. All v0.4
+functionality is kept — what changed is the look, the feel, and the
+tracker growing up into an app.
+
+- **A real holographic core (OpenGL ES 2.0, pure Java)** — a new
+  `HoloCoreView` GLSurfaceView floats between the world backdrop and
+  the terminal, clear-color transparent so Gizmo's world art shows
+  through. It renders a lat/long **wireframe sphere** with a
+  counter-rotating **icosahedron heart**, **three tilted orbit rings**
+  at different radii and speeds, and a **~900-point dust shell** — all
+  additive-blended cyan/magenta hologram light. The core **levitates**
+  (gentle bob), **breathes** (alpha pulse), **parallaxes with the
+  phone's real tilt** (same sensor engine as the windows), and **spins
+  when you drag the background**. At boot it materializes with a
+  projector flicker as the terminal prints **◈ HOLO DECK ONLINE**;
+  the periodic title glitch now tears the core in sync. `core` toggles
+  the projection. If GL fails on a device the view hides itself and
+  everything else keeps working. (Design choice: the sphere — a holo
+  planet reads better at launcher scale than a bare geometric core,
+  and the icosahedron heart keeps the geometry-nerd cred inside it.)
+- **Orbital icon ring** — search matches and the app index now ALSO
+  appear as icons **orbiting the core**: a projected 3D carousel where
+  each icon's position on the tilted ellipse drives its scale, alpha
+  and z-order — big and bright in front of the core, small and dim as
+  they pass behind it. Front-half icons take taps (tap = launch). The
+  query window's list stays as the reliable fallback; the ring is the
+  showpiece.
+- **Windows are hologram material now** — translucent panels (the
+  world glows faintly through them) with a fine **scanline overlay**,
+  magenta corner brackets, and a **diagonal light sweep** every ~20s.
+  Spawning is a **materialization**: the window scales up from a point
+  while its alpha strobes like a projector locking on; closing
+  de-materializes in reverse. Windows **levitate** — a ±2dp sine bob at
+  individual phases, riding on top of the existing gyro parallax/depth
+  system, plus a very subtle random alpha flicker.
+- **The Wi-Fi Tracker is now an app** — Nexus OS's first app:
+  - **Selectable networks** — tap a radar blip or any list row: the
+    contact locks on (magenta brackets + name on the scope, highlighted
+    row) and a **detail panel** shows SSID, BSSID, band + channel +
+    frequency, signal dBm + quality %, security parsed from the AP's
+    real capabilities (WPA3/WPA2/WPA/WEP/open/EAP), and an **estimated
+    range** from free-space path loss — labelled EST, because it is one.
+  - **CONNECT** — joins via the modern **WifiNetworkSuggestion** API:
+    open networks directly, secured networks take a password in the
+    panel (WPA2/WPA3 suggestion). Android's own approval prompt is
+    mandated by the OS and surfaced gracefully; the outcome is logged
+    in the terminal (request filed / system-reported failure /
+    CONNECTED — the last only when the real link state proves it).
+    WEP and enterprise networks honestly route to Wi-Fi settings,
+    which is also a one-tap fallback button. The **real current
+    connection** (SSID, dBm, link speed, IP, channel — straight from
+    WifiInfo) sits at the top of the window and updates live.
+  - **Signal tracker mode** — SIGNAL view: a scrolling **dBm history
+    graph** (last ~60 real samples) with a big numeric readout, plus
+    **motion-tracker beeps** (ToneGenerator) whose rate rises with
+    signal strength. Beeps are **OFF by default** until enabled in
+    that view; there's a mute toggle.
+  - **Channel map** — CHANNELS view: real per-channel congestion bars
+    for 2.4 GHz (ch 1–13) and every 5 GHz channel present in the scan.
+  - **Scanning loop** — periodic rescans while the window is open
+    (Android throttling respected; cached results reused with their
+    **age always shown**) and a manual **SCAN** button. The list shows
+    **all** networks, sorted by signal, no truncation.
+  - Every v0.4 honesty rule stands: real scan data only, permission /
+    Wi-Fi-off / location-off states rendered honestly, no fake APs, no
+    fake connection status. Blip angle is still hashed placement —
+    "bearing n/a" — because a phone radio can't measure bearing.
+- The old 2D `StarfieldView` overlay is retired from the layout (the
+  GL scene replaces it); the file remains in the tree, unused.
+- Kept intact: terminal + all commands, search-in-a-window, the apps
+  index, pop eq/stats/syslog/code-review windows, the world backdrop,
+  the SYS drawer, the v0.3 inset shield, and real telemetry everywhere.
+
 ## v0.4 — The Living World
 
 Jeff's direction after living with v0.3: *"the flight system not needed…
@@ -140,15 +219,26 @@ export ANDROID_HOME=... JAVA_HOME=...
 - ~~v0.4: living-world backdrop (Gizmo wallpapers, Ken Burns + crossfade),
   3D parallax windows, eq + gauge windows, Aliens-style Wi-Fi tracker,
   search-in-a-window~~ — **done**
+- ~~v0.5: HOLO DECK — real OpenGL holographic core, orbital icon ring,
+  hologram-material windows; Wi-Fi Tracker promoted to the OS's first
+  full app (selectable networks, connect, signal tracker, channel map)~~
+  — **done**
 - Still open from the old roadmap: right-side pop-up drawer (widgets / system
   stats), terminal history + autocomplete
-- v0.5: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
-- v0.6: gesture commands, voice command line, widget deck
+- v0.6: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
+- v0.7: gesture commands, voice command line, widget deck
+- More apps for the OS, now that the Tracker set the pattern: a system
+  monitor app (gauges + syslog promoted), a world/gallery app
 
-**Not yet device-tested (needs Jeff's phone):** the Wi-Fi permission flow
-and real scan rendering, parallax feel/thresholds, Ken Burns + crossfade
-performance on-device, and search-window behaviour with the keyboard up.
-Everything was verified at build/package level (signature, badging,
-permissions, bundled images).
+**Not yet device-tested (needs Jeff's phone):** everything visual in
+v0.5 is compile/package-verified only — the GL core (rendering,
+transparency over the world art, materialize/glitch feel, frame rate),
+the orbital ring's motion and tap behaviour, the windows' levitation
+and light sweep, the Wi-Fi permission flow, real scan rendering, the
+suggestion-based CONNECT approval flow and its success/failure
+reporting, signal-tracker beeps, parallax feel/thresholds, Ken Burns +
+crossfade performance, and search-window behaviour with the keyboard
+up. Everything was verified at build/package level (signature,
+badging, permissions, bundled images).
 
 Part of the Nexus OS family — sibling of the Windows Nexus OS living desktop.
