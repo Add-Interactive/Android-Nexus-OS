@@ -3,6 +3,45 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.7.2 — SYSTEM TRAY
+
+Jeff: *"Can you make the system tray little icon menu that opens."*
+The top-right of the HUD bar is now a living tray — and it opens.
+
+- **The strip.** Three little icons plus the clock, docked top-right:
+  a **battery** that fills to the real charge level and follows the
+  OS drain ramp (cyan ≥40%, magenta <40%, amber <20%, green with a
+  bolt while charging); a **Wi-Fi stair** whose lit bars are the
+  radio's real calculated signal level (dim with a magenta slash
+  when Wi-Fi is off, one amber bar when on-but-unlinked, an amber
+  dot when Android gates the state behind the location permission);
+  and a **memory chip** whose core fills to the real RAM-used
+  fraction. Everything refreshes on the existing 1s tick from real
+  reads — unknown states draw as unknown, never invented.
+- **The panel.** Tap the strip (or type `tray`) and a glass panel
+  drops from the top-right in the windows' holo material —
+  translucent shell, scanlines, magenta corner brackets, projector
+  materialize. Inside: a big readout row (battery mini-ring + %,
+  RAM bar + used % + free/total, Wi-Fi stair + SSID + dBm — with
+  honest OFF / NOT CONNECTED / NAME HIDDEN states), then quick
+  actions.
+- **Quick actions, all real.** **TORCH** toggles the rear flash via
+  `CameraManager.setTorchMode` (no extra permission on the system
+  flashlight path; the button shows the torch's *reported* state,
+  and a busy camera — e.g. Ghost Lens holding it — is reported, not
+  faked). A **brightness slider** drives this window's brightness
+  only, labelled as such. Plus one-tap doors into the **Wi-Fi
+  tracker app**, **MEMORY** and **BATTERY** windows, the **mode
+  picker**, the **SYS drawer**, the **terminal**, and **Android
+  Settings**. Tap outside, press Back, or hit ✕/CLOSE to stow it.
+- **Plays well with the OS.** Tray, SYS drawer and the Ghost
+  slide-up terminal are mutually exclusive — opening one stows the
+  others. In **Ghost Lens** the strip floats translucent at the
+  top-right over the feed, mirroring the ghost SYS button, and the
+  panel opens over the glass. In **Console** the tray replaces the
+  old text status strip outright — same readouts, visual + text,
+  no duplication.
+
 ## v0.7.1 — GHOST LENS, REFINED
 
 Jeff, after living in Ghost Lens: *"camera full screen, hide all of

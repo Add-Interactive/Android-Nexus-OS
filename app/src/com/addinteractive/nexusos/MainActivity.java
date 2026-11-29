@@ -17,6 +17,11 @@ import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.content.res.ColorStateList;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -43,8 +48,10 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.BufferedReader;
 import java.io.FileReader;
@@ -105,7 +112,20 @@ import java.util.Random;
  *  a swipe up from the bottom edge (grip tap/swipe-down or Back puts
  *  it away). The feed itself is shown through frosted glass and the
  *  sphere tumbles freely — both live in GhostView. Other decks are
- *  untouched. */
+ *  untouched.
+ *  v0.7.2 SYSTEM TRAY (Jeff: "make the system tray little icon menu
+ *  that opens"): a strip of little live icons docks at the top-right
+ *  of the HUD bar — a battery that fills to the real level on the
+ *  drain ramp, a Wi-Fi stair off the radio's real signal level, a
+ *  memory chip filled to the real RAM-used fraction, and the clock.
+ *  Tapping it drops a glass tray panel (same holo material as the
+ *  windows): big battery/RAM/Wi-Fi gauges, a flashlight toggle
+ *  (CameraManager torch, honestly reported), a screen-brightness
+ *  slider (this window only), and quick actions into the tracker,
+ *  memory/battery windows, mode picker, drawer and Android Settings.
+ *  In GHOST LENS the strip floats translucent at the top-right like
+ *  the SYS ghost; in CONSOLE it replaces the old text status strip.
+ *  Tray, drawer and the Ghost terminal are mutually exclusive. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -116,7 +136,7 @@ public class MainActivity extends Activity {
 
     private final Handler handler = new Handler();
     private final Random rng = new Random();
-    private TextView clockView, dateView, battView, termOut, telemetryView, hudTitle, cursorView;
+    private TextView clockView, dateView, termOut, telemetryView, hudTitle, cursorView;
     private EditText termIn;
     private ScrollView termScroll;
     private FrameLayout drawer, scrim, popupLayer;
@@ -139,7 +159,7 @@ public class MainActivity extends Activity {
         "apps on a spinning 3D cylinder band — drag, fling, tap to launch",
         "apps as glowing star-nodes on a chart — tap a star, tap again to launch",
         "the speed deck — clean app grid with a live filter, no theatrics",
-        "the purist deck — full-screen terminal, world dimmed, status strip"
+        "the purist deck — full-screen terminal, world dimmed, tray up top"
     };
     private int mode = MODE_HOLO;
     private boolean resumed = false;
@@ -148,7 +168,6 @@ public class MainActivity extends Activity {
     private LinearLayout termPanel;     // terminal scroll + input row
     private FrameLayout modeBody;       // per-mode presentation area
     private TextView statusLine;        // the magenta one-liner under the clock
-    private TextView consoleStrip;      // CONSOLE mode's thin visual status strip
     private GhostView ghostView;
     private CarouselView carouselView;
     private ConstellationView constellationView;
@@ -161,6 +180,20 @@ public class MainActivity extends Activity {
     private FrameLayout ghostTermOverlay; // slide-up terminal host (GHOST only)
     private TextView termGrip;          // ▾ grip atop the terminal in the overlay
     private boolean ghostTermShown = false;
+    // ---- v0.7.2 SYSTEM TRAY ----
+    private LinearLayout trayStrip;     // the little icon row (HUD bar / GHOST float)
+    private TrayIconsView trayIcons;
+    private TextView trayClock;
+    private FrameLayout trayScrim;
+    private LinearLayout trayPanel;
+    private TrayGaugesView trayGauges;
+    private TextView trayStatus;
+    private Button trayTorchBtn;
+    private SeekBar trayBright;
+    private boolean trayOpen = false;
+    private CameraManager camMgr;
+    private String torchCamId = null;
+    private boolean torchOn = false;
     private List<AppEntry> apps = new ArrayList<>();
     private final List<TermWindow> popups = new ArrayList<>();
     private TermWindow searchWindow = null;
@@ -348,6 +381,21 @@ public class MainActivity extends Activity {
         popupLayer.setClickable(false);
         root.addView(popupLayer, new FrameLayout.LayoutParams(-1, -1));
 
+        // v0.7.2 SYSTEM TRAY panel layer: above the pop-up windows (and
+        // above the GHOST terminal overlay), below the drawer/scrim
+        // added later. The scrim catches outside taps to close it.
+        trayScrim = new FrameLayout(this);
+        trayScrim.setBackgroundColor(Color.argb(110, 0, 0, 0));
+        trayScrim.setVisibility(View.GONE);
+        trayScrim.setOnClickListener(v -> closeTray());
+        root.addView(trayScrim, new FrameLayout.LayoutParams(-1, -1));
+        trayPanel = buildTrayPanel();
+        trayPanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams tpp = new FrameLayout.LayoutParams(dp(308), -2, Gravity.TOP | Gravity.RIGHT);
+        tpp.topMargin = dp(54); tpp.rightMargin = dp(10);
+        root.addView(trayPanel, tpp);
+        initTorch();
+
         // top bar
         LinearLayout hud = new LinearLayout(this);
         hudBar = hud;
@@ -359,8 +407,22 @@ public class MainActivity extends Activity {
         hudTitle = tv(titleBase, 17, CYAN, true);
         hudTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         hud.addView(hudTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        battView = tv("BAT --%", 12, GREEN, true);
-        hud.addView(battView);
+        // v0.7.2 SYSTEM TRAY strip: little live icons docked top-right.
+        // In GHOST LENS applyGhostChrome re-parents it to the root as a
+        // translucent float; everywhere else it lives here in the bar.
+        trayStrip = new LinearLayout(this);
+        trayStrip.setOrientation(LinearLayout.HORIZONTAL);
+        trayStrip.setGravity(Gravity.CENTER_VERTICAL);
+        trayStrip.setBackgroundColor(Color.argb(160, 1, 24, 30));
+        trayStrip.setPadding(dp(8), dp(4), dp(8), dp(4));
+        trayIcons = new TrayIconsView(this);
+        trayStrip.addView(trayIcons, new LinearLayout.LayoutParams(dp(88), dp(20)));
+        trayClock = tv("--:--", 12, PALE, true);
+        trayClock.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        trayClock.setPadding(dp(7), 0, 0, 0);
+        trayStrip.addView(trayClock);
+        trayStrip.setOnClickListener(v -> { if (trayOpen) closeTray(); else openTray(); });
+        hud.addView(trayStrip);
         mainContent.addView(hud);
 
         // Header block (clock/date/status/telemetry) — HOLO DECK shows it;
@@ -381,12 +443,9 @@ public class MainActivity extends Activity {
         telemetryView.setPadding(0, 0, 0, dp(6));
         headerBlock.addView(telemetryView);
 
-        // CONSOLE mode's thin visual status strip (battery/RAM/clock) —
-        // visual + text even in the purist deck. Hidden in other modes.
-        consoleStrip = tv("", 10.5f, GREEN, true);
-        consoleStrip.setPadding(0, dp(2), 0, dp(4));
-        consoleStrip.setVisibility(View.GONE);
-        mainContent.addView(consoleStrip);
+        // v0.7.2: CONSOLE's old text status strip is gone — the system
+        // tray (icons in the bar, gauges in the panel) carries those
+        // readouts in every mode now, visual + text, no duplication.
 
         // Mode body: the per-deck presentation area. Mode views are built
         // once and swapped by visibility; only the active one runs.
@@ -665,6 +724,308 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    // ---------- v0.7.2 SYSTEM TRAY ----------
+    /** The drop-down tray panel: same holo material as the windows
+     *  (translucent shell + scanline/bracket skin), big real gauges on
+     *  top, then brightness, then the quick-action grid. Built once;
+     *  refreshed from the 1s tick while open. */
+    private LinearLayout buildTrayPanel() {
+        LinearLayout p = new LinearLayout(this);
+        p.setOrientation(LinearLayout.VERTICAL);
+        p.setElevation(dp(16));
+        p.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable shell = new GradientDrawable();
+        shell.setColor(Color.argb(214, 3, 16, 21)); // translucent — a projection, not a slab
+        shell.setStroke(Math.max(2, dp(1)), CYAN);
+        shell.setCornerRadius(dp(8));
+        p.setBackground(new LayerDrawable(new Drawable[]{ shell, new TermWindow.HoloSkinDrawable(CYAN) }));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = tv("▚ SYSTEM TRAY", 12, CYAN, true);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView x = tv(" ✕ ", 13, PALE, true);
+        x.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        x.setPadding(dp(6), dp(2), dp(6), dp(2));
+        x.setOnClickListener(v -> closeTray());
+        head.addView(x);
+        p.addView(head);
+
+        trayGauges = new TrayGaugesView(this);
+        p.addView(trayGauges, new LinearLayout.LayoutParams(-1, dp(76)));
+
+        View div = new View(this);
+        div.setBackgroundColor(Color.argb(60, 0, 229, 255));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, dp(1));
+        dlp.topMargin = dp(4); dlp.bottomMargin = dp(8);
+        p.addView(div, dlp);
+
+        TextView bl = tv("SCREEN BRIGHTNESS · THIS WINDOW ONLY", 9.5f, DIM, true);
+        p.addView(bl);
+        trayBright = new SeekBar(this);
+        trayBright.setMax(95); // progress 0..95 -> brightness 0.05..1.00 (never full black)
+        try {
+            trayBright.setProgressTintList(ColorStateList.valueOf(CYAN));
+            trayBright.setThumbTintList(ColorStateList.valueOf(MAGENTA));
+        } catch (Exception ex) { /* default chrome on odd OEM builds */ }
+        trayBright.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                float b = 0.05f + progress / 100f;
+                try {
+                    android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+                    lp.screenBrightness = b;
+                    getWindow().setAttributes(lp);
+                    setTrayStatus("brightness ▸ " + Math.round(b * 100) + "% — this window only; Android's own setting is untouched");
+                } catch (Exception ex) { setTrayStatus("brightness: could not set the window brightness"); }
+            }
+            public void onStartTrackingTouch(SeekBar sb) { }
+            public void onStopTrackingTouch(SeekBar sb) { }
+        });
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = dp(2); slp.bottomMargin = dp(8);
+        p.addView(trayBright, slp);
+
+        p.addView(tv("QUICK ACTIONS", 9.5f, DIM, true));
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(3);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, -2);
+        glp.topMargin = dp(6);
+        p.addView(grid, glp);
+        trayTorchBtn = trayAction(grid, "TORCH · —", v -> toggleTorch());
+        trayAction(grid, "WIFI APP", v -> { closeTray(); spawnPopup("wifi"); });
+        trayAction(grid, "MEMORY", v -> { closeTray(); spawnPopup("mem"); });
+        trayAction(grid, "BATTERY", v -> { closeTray(); spawnPopup("batt"); });
+        trayAction(grid, "MODES", v -> { closeTray(); spawnPopup("mode"); });
+        trayAction(grid, "SYS DRAWER", v -> { closeTray(); toggleDrawer(true); });
+        trayAction(grid, "SETTINGS", v -> { closeTray(); startActivity(new Intent(Settings.ACTION_SETTINGS)); });
+        trayAction(grid, "TERMINAL", v -> { closeTray(); if (mode == MODE_GHOST) showGhostTerminal(); else termIn.requestFocus(); });
+        trayAction(grid, "CLOSE", v -> closeTray());
+
+        trayStatus = tv("everything here is real — gauges read the device, actions do what they say", 9.5f, DIM, true);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
+        stlp.topMargin = dp(8);
+        p.addView(trayStatus, stlp);
+        return p;
+    }
+
+    private Button trayAction(GridLayout grid, String label, View.OnClickListener fn) {
+        Button b = new Button(this);
+        b.setText(label); b.setTextSize(10.5f); b.setTextColor(PALE);
+        b.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        b.setBackgroundColor(Color.argb(150, 1, 24, 30));
+        b.setPadding(dp(4), dp(7), dp(4), dp(7));
+        b.setOnClickListener(fn);
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+        lp.width = 0; lp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        grid.addView(b, lp);
+        return b;
+    }
+
+    private void setTrayStatus(String s) { if (trayStatus != null) trayStatus.setText(s); }
+
+    /** Open the tray: mutually exclusive with the drawer and with the
+     *  GHOST slide-up terminal. Materializes like a window — scale
+     *  from the top-right corner under a projector alpha strobe. */
+    private void openTray() {
+        if (trayOpen || trayPanel == null) return;
+        if (drawerOpen) toggleDrawer(false);
+        if (ghostTermShown) hideGhostTerminal();
+        trayOpen = true;
+        refreshTray();
+        // brightness slider starts where this window actually is
+        if (trayBright != null) {
+            float cur = -1f;
+            try { cur = getWindow().getAttributes().screenBrightness; } catch (Exception ex) { /* fall through */ }
+            if (cur < 0f) { // window follows the system setting — read that instead
+                try { cur = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS) / 255f; }
+                catch (Exception ex) { cur = 0.7f; }
+            }
+            trayBright.setProgress(Math.max(0, Math.min(95, Math.round(cur * 100f) - 5)));
+        }
+        updateTorchBtn();
+        trayScrim.setVisibility(View.VISIBLE);
+        trayPanel.setVisibility(View.VISIBLE);
+        trayPanel.post(() -> {
+            if (trayPanel == null) return;
+            trayPanel.setPivotX(trayPanel.getWidth());
+            trayPanel.setPivotY(0f);
+            trayPanel.setScaleX(0.7f); trayPanel.setScaleY(0.7f); trayPanel.setAlpha(0f);
+            final int[] steps = { 30, 90, 150, 210, 270, 340 };
+            final float[] alphas = { 0.55f, 0.15f, 0.8f, 0.3f, 0.9f, 1f };
+            for (int i = 0; i < steps.length; i++) {
+                final float a = alphas[i];
+                handler.postDelayed(() -> { if (trayOpen && trayPanel != null) trayPanel.setAlpha(a); }, steps[i]);
+            }
+            trayPanel.animate().scaleX(1f).scaleY(1f).setDuration(320)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        });
+        print("tray ▸ open — tap outside, ✕, CLOSE or Back puts it away");
+    }
+
+    private void closeTray() {
+        if (!trayOpen) return;
+        trayOpen = false;
+        if (trayScrim != null) trayScrim.setVisibility(View.GONE);
+        if (trayPanel != null) {
+            trayPanel.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(140)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(() -> {
+                    if (!trayOpen && trayPanel != null) {
+                        trayPanel.setVisibility(View.GONE);
+                        trayPanel.setAlpha(1f); trayPanel.setScaleX(1f); trayPanel.setScaleY(1f);
+                    }
+                }).start();
+        }
+    }
+
+    /** The glass background the tray strip wears while floating over
+     *  the GHOST LENS feed — same recipe as the floating SYS button. */
+    private GradientDrawable trayGlassBg() {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.argb(46, 8, 30, 38));
+        g.setStroke(dp(1), Color.argb(120, 0, 229, 255));
+        g.setCornerRadius(dp(6));
+        return g;
+    }
+
+    // ---- tray data (real reads only, refreshed on the 1s tick) ----
+    private WifiManager wifiMgrLazy() {
+        if (wifiMgr == null) {
+            try { wifiMgr = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE); }
+            catch (Exception ex) { /* stays null; tray shows the gated state */ }
+        }
+        return wifiMgr;
+    }
+
+    private boolean batteryCharging(Intent bi) {
+        if (bi == null) return false;
+        int st = bi.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+        return st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL;
+    }
+
+    /** Fill the strip icons + (while open) the panel gauges from the
+     *  freshest real state. Called every 1s tick. */
+    private void refreshTray() {
+        Intent bi = batteryIntent();
+        int pct = batteryPct();
+        boolean chg = batteryCharging(bi);
+        long[] ram = ramBytes();
+        float ramUsedFrac = (ram[0] > 0 && ram[1] >= 0) ? 1f - (float) ram[1] / (float) ram[0] : -1f;
+        // wifi: off / idle / linked / permission-gated
+        int wmode = TrayIconsView.WIFI_IDLE, wbars = 0, wbars5 = 0, wrssi = 0;
+        String ssid = null;
+        WifiManager wm = wifiMgrLazy();
+        if (wm == null) {
+            wmode = TrayIconsView.WIFI_NOPERM;
+        } else {
+            try {
+                if (!wm.isWifiEnabled()) {
+                    wmode = TrayIconsView.WIFI_OFF;
+                } else {
+                    android.net.wifi.WifiInfo wi = wm.getConnectionInfo();
+                    if (wi != null && wi.getNetworkId() != -1) {
+                        wmode = TrayIconsView.WIFI_LINK;
+                        wrssi = wi.getRssi();
+                        wbars = WifiManager.calculateSignalLevel(wrssi, 4);
+                        wbars5 = WifiManager.calculateSignalLevel(wrssi, 5);
+                        ssid = currentSsid(); // null when Android hides it (no location perm)
+                    } else {
+                        wmode = TrayIconsView.WIFI_IDLE;
+                    }
+                }
+            } catch (Exception ex) { wmode = TrayIconsView.WIFI_NOPERM; }
+        }
+        if (trayIcons != null) trayIcons.setData(pct, chg, wmode, wbars, ramUsedFrac);
+        if (trayClock != null) trayClock.setText(new SimpleDateFormat("HH:mm", Locale.US).format(new Date()));
+        if (trayOpen && trayGauges != null) {
+            int ramPct = ramUsedFrac >= 0f ? Math.round(ramUsedFrac * 100f) : -1;
+            String ramSub = ram[0] > 0 ? "FREE " + fmtBytes(ram[1]) + " · TOT " + fmtBytes(ram[0]) : "NO READ";
+            String wTop, wSub;
+            switch (wmode) {
+                case TrayIconsView.WIFI_OFF: wTop = "WI-FI OFF"; wSub = "RADIO DOWN"; break;
+                case TrayIconsView.WIFI_LINK:
+                    wTop = ssid != null ? ssid : "CONNECTED";
+                    wSub = wrssi + " dBm" + (ssid == null ? " · NAME HIDDEN" : "");
+                    break;
+                case TrayIconsView.WIFI_NOPERM: wTop = "WI-FI"; wSub = "STATE GATED"; break;
+                default: wTop = "WI-FI"; wSub = "NOT CONNECTED";
+            }
+            trayGauges.setData(pct, chg, ramPct, ramSub, wmode, wbars5, wTop, wSub);
+        }
+    }
+
+    // ---- tray quick action: flashlight (real torch, honestly reported) ----
+    private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
+        @Override public void onTorchModeChanged(String cameraId, boolean enabled) {
+            if (cameraId != null && cameraId.equals(torchCamId)) {
+                torchOn = enabled;
+                updateTorchBtn();
+            }
+        }
+        @Override public void onTorchModeUnavailable(String cameraId) {
+            if (cameraId != null && cameraId.equals(torchCamId)) {
+                torchOn = false;
+                updateTorchBtn();
+                setTrayStatus("torch: the camera is busy — the torch is unavailable right now");
+            }
+        }
+    };
+
+    /** Find the rear flash unit once and subscribe to its REAL state.
+     *  setTorchMode needs no CAMERA permission (it's the system
+     *  flashlight path); absence of a flash is a normal outcome. */
+    private void initTorch() {
+        try {
+            camMgr = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+            if (camMgr == null) return;
+            for (String id : camMgr.getCameraIdList()) {
+                CameraCharacteristics cc = camMgr.getCameraCharacteristics(id);
+                Boolean flash = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
+                if (flash != null && flash && (facing == null || facing == CameraCharacteristics.LENS_FACING_BACK)) {
+                    torchCamId = id;
+                    break;
+                }
+            }
+            if (torchCamId != null) camMgr.registerTorchCallback(torchCallback, handler);
+        } catch (Exception ex) { torchCamId = null; /* no torch control on this device */ }
+    }
+
+    private void updateTorchBtn() {
+        if (trayTorchBtn == null) return;
+        trayTorchBtn.setText(torchCamId == null ? "TORCH · N/A" : torchOn ? "TORCH · ON" : "TORCH · OFF");
+    }
+
+    private void toggleTorch() {
+        if (camMgr == null || torchCamId == null) {
+            setTrayStatus("torch: no flash unit found on this device");
+            print("tray: torch unavailable — no rear flash unit on this device.");
+            return;
+        }
+        try {
+            camMgr.setTorchMode(torchCamId, !torchOn);
+            // the state itself is confirmed by the TorchCallback; say so
+            setTrayStatus("torch ▸ " + (!torchOn ? "ON" : "OFF") + " requested — the button shows the real state");
+            print("tray: torch " + (!torchOn ? "ON" : "OFF"));
+        } catch (CameraAccessException ex) {
+            String why = ex.getReason() == CameraAccessException.CAMERA_IN_USE
+                ? "the camera is in use" + (mode == MODE_GHOST ? " — GHOST LENS is holding it" : "")
+                : "camera access error " + ex.getReason();
+            setTrayStatus("torch: could not switch — " + why);
+            print("tray: torch failed — " + why + ". Nothing was faked.");
+        } catch (SecurityException ex) {
+            setTrayStatus("torch: blocked by the system (" + ex.getMessage() + ")");
+            print("tray: torch blocked — " + ex.getMessage());
+        } catch (Exception ex) {
+            setTrayStatus("torch: failed — " + ex.getMessage());
+            print("tray: torch failed — " + ex.getMessage());
+        }
+    }
+
     private FrameLayout buildDrawer() {
         FrameLayout d = new FrameLayout(this);
         d.setBackgroundColor(Color.argb(245, 1, 14, 17));
@@ -673,7 +1034,8 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.7.1", 11, DIM, true));
+        col.addView(tv("╚ system drawers v0.7.2", 11, DIM, true));
+        addDrawerItem(col, "▸ SYSTEM TRAY", v -> { toggleDrawer(false); openTray(); });
         addDrawerItem(col, "▸ MODE — SIX DECKS", v -> { toggleDrawer(false); spawnPopup("mode"); });
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
         addDrawerItem(col, "▸ WIFI TRACKER", v -> { toggleDrawer(false); spawnPopup("wifi"); });
@@ -708,6 +1070,7 @@ public class MainActivity extends Activity {
     }
 
     private void toggleDrawer(boolean open) {
+        if (open) closeTray(); // v0.7.2: tray and drawer never share the screen
         drawerOpen = open;
         scrim.setVisibility(open ? View.VISIBLE : View.GONE);
         drawer.animate().translationX(open ? 0 : -dp(280)).setDuration(320)
@@ -771,6 +1134,7 @@ public class MainActivity extends Activity {
             || low.equals("wifi") || low.equals("world") || low.startsWith("world ")
             || low.equals("core")
             || low.equals("mode") || low.startsWith("mode ")
+            || low.equals("tray")
             || low.equals("mem") || low.equals("memory") || low.equals("batt")
             || low.equals("pop") || low.startsWith("pop ");
     }
@@ -1063,7 +1427,6 @@ public class MainActivity extends Activity {
 
         boolean fullTerm = mode == MODE_HOLO || mode == MODE_CONSOLE;
         if (headerBlock != null) headerBlock.setVisibility(mode == MODE_HOLO ? View.VISIBLE : View.GONE);
-        if (consoleStrip != null) consoleStrip.setVisibility(mode == MODE_CONSOLE ? View.VISIBLE : View.GONE);
         if (modeBody != null) modeBody.setVisibility(fullTerm ? View.GONE : View.VISIBLE);
         // v0.7.1: GHOST hides the shell chrome and moves the terminal
         // into its slide-up overlay; every other deck restores it.
@@ -1141,6 +1504,27 @@ public class MainActivity extends Activity {
         if (hudBar != null) hudBar.setVisibility(ghost ? View.GONE : View.VISIBLE);
         if (sysTab != null) sysTab.setVisibility(ghost ? View.GONE : View.VISIBLE);
         if (ghostSysBtn != null) ghostSysBtn.setVisibility(ghost && !drawerOpen ? View.VISIBLE : View.GONE);
+        // v0.7.2: the tray strip follows the SYS button's lead — in
+        // GHOST it floats translucent at the top-right over the feed;
+        // on every other deck it docks back into the HUD bar.
+        if (trayStrip != null && rootView != null && hudBar != null) {
+            if (ghost) {
+                if (trayStrip.getParent() != rootView) {
+                    detach(trayStrip);
+                    FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
+                    flp.topMargin = dp(14); flp.rightMargin = dp(14);
+                    ((FrameLayout) rootView).addView(trayStrip, flp);
+                }
+                trayStrip.setBackground(trayGlassBg());
+            } else {
+                if (trayStrip.getParent() != hudBar) {
+                    detach(trayStrip);
+                    hudBar.addView(trayStrip, new LinearLayout.LayoutParams(-2, -2));
+                }
+                trayStrip.setBackgroundColor(Color.argb(160, 1, 24, 30));
+            }
+        }
+        if (!ghost) closeTray(); // the panel's anchor belongs to the bar layout
         if (mainContent != null) {
             if (ghost) mainContent.setPadding(0, 0, 0, 0);
             else mainContent.setPadding(dp(16), dp(20), dp(16), dp(10));
@@ -1200,6 +1584,7 @@ public class MainActivity extends Activity {
      *  float above it (their layer sits above the overlay). */
     public void showGhostTerminal() {
         if (mode != MODE_GHOST || ghostTermShown || ghostTermOverlay == null || termPanel == null) return;
+        closeTray(); // v0.7.2: tray panel and Ghost terminal never share the glass
         ghostTermShown = true;
         termPanel.setLayoutParams(ghostTermParams()); // re-anchor at current root height
         ghostTermOverlay.setVisibility(View.VISIBLE);
@@ -1364,8 +1749,9 @@ public class MainActivity extends Activity {
 
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.7.1 — MODES",
+            "NEXUS OS v0.7.2 — MODES + TRAY",
             "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them",
+            "boot: system tray ......... ONLINE — the little icons top-right are a menu ('tray')",
             "boot: depth engine ........ " + (sensorOk ? "OK — tilt the phone, windows drift in 3D" : "NO SENSOR — STATIC DEPTH"),
             "boot: inset shield ........ OK — prompt rides above nav + keyboard",
             "boot: mode deck ........... " + MODE_NAMES[mode] + " — 'mode' opens the menu · six decks, one OS",
@@ -1434,12 +1820,15 @@ public class MainActivity extends Activity {
         print("nexus@os:~$ " + cmd);
         String low = cmd.toLowerCase(Locale.US);
         if (low.equals("help")) {
-            print("commands: help · mode [1-6|name] · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|mem|batt|wifi] · wifi · world [n] · core · sys · battery · storage · time · clear");
+            print("commands: help · mode [1-6|name] · tray · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|mem|batt|wifi] · wifi · world [n] · core · sys · battery · storage · time · clear");
+            print("tray: the little icons at the top-right are a menu — tap them (or type 'tray') for gauges, torch, brightness and quick actions.");
             print("modes: 1 HOLO DECK · 2 GHOST LENS (camera sphere) · 3 CAROUSEL · 4 CONSTELLATION · 5 GRID DECK · 6 CONSOLE — 'mode' opens the menu; the choice persists.");
             print("or just type an app name — matches open in a floating window (and orbit the core on the Holo Deck); tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
         } else if (low.equals("mode") || low.startsWith("mode ")) {
             runModeCommand(low.equals("mode") ? "" : low.substring(5).trim());
+        } else if (low.equals("tray")) {
+            if (trayOpen) closeTray(); else openTray();
         } else if (low.equals("core")) {
             if (mode != MODE_HOLO) print("core lives on the HOLO DECK — toggling it now; 'mode holo' to see it.");
             coreOn = !coreOn;
@@ -1503,7 +1892,8 @@ public class MainActivity extends Activity {
         } else if (low.equals("time") || low.equals("date")) {
             print(new SimpleDateFormat("EEE yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()));
         } else if (low.equals("battery")) {
-            print("battery: " + battView.getText());
+            int bp = batteryPct();
+            print("battery: " + (bp < 0 ? "no read" : bp + "%") + (batteryCharging(batteryIntent()) ? " · CHARGING" : " · on battery"));
         } else if (low.equals("storage")) {
             long[] st = storageBytes();
             print("internal storage: " + fmtBytes(st[1]) + " free of " + fmtBytes(st[0]));
@@ -1519,7 +1909,7 @@ public class MainActivity extends Activity {
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
             print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
-            print("shell  : Nexus OS v0.7.1 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
+            print("shell  : Nexus OS v0.7.2 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
         } else if (low.equals("about")) {
             print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {
@@ -1538,14 +1928,8 @@ public class MainActivity extends Activity {
     private void tickClock() {
         clockView.setText(new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()));
         dateView.setText(new SimpleDateFormat("EEEE · MMMM d, yyyy", Locale.US).format(new Date()).toUpperCase(Locale.US));
-        battView.setText("BAT " + batteryPct() + "%");
         telemetryView.setText(telemetryLine());
-        if (consoleStrip != null && mode == MODE_CONSOLE) {
-            long[] ram = ramBytes();
-            consoleStrip.setText("▦ BAT " + batteryPct() + "% · RAM " + fmtBytes(ram[1]) + "/" + fmtBytes(ram[0])
-                + " FREE · " + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date())
-                + " · UP " + uptimeStr() + " · " + apps.size() + " APPS");
-        }
+        refreshTray(); // v0.7.2: tray strip icons/clock (+ panel gauges while open) ride this 1s tick
         handler.postDelayed(tick, 1000);
     }
 
@@ -1571,6 +1955,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (trayOpen) { closeTray(); return; } // v0.7.2: the tray is topmost — Back puts it away first
         if (ghostTermShown) { hideGhostTerminal(); return; } // v0.7.1: Back stows the Ghost terminal first
         if (!popups.isEmpty()) { popups.get(popups.size() - 1).close(); return; }
         if (drawerOpen) toggleDrawer(false);
