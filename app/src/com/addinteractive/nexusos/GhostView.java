@@ -6,9 +6,12 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.hardware.camera2.CameraAccessException;
@@ -48,14 +51,34 @@ import java.util.List;
  *  error → an honest status line over a dark deck, the sphere still
  *  fully usable, never a crash and never a faked frame. The camera is
  *  opened only while GHOST LENS is the active mode AND the activity is
- *  resumed, and is closed the moment either stops being true. */
+ *  resumed, and is closed the moment either stops being true.
+ *
+ *  v0.7.1: Jeff: "camera full screen, hide all of the app… swipe up
+ *  from bottom to get terminal… glassy blurryish, like looking through
+ *  transparent glass but not fully." So the raw TextureView is now
+ *  only a CAPTURE SOURCE (alpha 0, never displayed): a FrostCanvas
+ *  above it periodically snapshots a tiny bitmap from it and draws
+ *  that scaled back up — the downscale/upscale IS the blur — under a
+ *  milky frost tint, a diagonal sheen and a vignette. The sphere got
+ *  FREE trackball rotation the same day (quaternion-style matrix
+ *  accumulation, no clamps on any axis, fling follows the drag axis)
+ *  and a soft glass glow so the icons read as floating inside the
+ *  glass. The chrome hiding + swipe-up terminal live in MainActivity;
+ *  this view only detects the bottom-edge swipe-up gesture. */
 public class GhostView extends FrameLayout {
     private final MainActivity host;
     private final TextureView tex;
+    private final FrostCanvas frost;
     private final SphereCanvas sphere;
     private final TextView readout;
     private final TextView camStatus;
     private boolean active = false;
+
+    // ---- bottom-edge swipe-up gesture (v0.7.1) ----
+    private float gestureDownY = 0f;
+    private long gestureDownAt = 0L;
+    private boolean gestureFromEdge = false;
+    private boolean gestureFired = false;
 
     // ---- camera state ----
     private CameraManager camMgr;
@@ -74,7 +97,16 @@ public class GhostView extends FrameLayout {
 
         tex = new TextureView(host);
         tex.setSurfaceTextureListener(texListener);
+        // v0.7.1: capture source ONLY — the frost layer above displays a
+        // blurred re-render of this feed; the crisp raw image is never
+        // what Jeff sees. (If snapshots starve on some device, the
+        // frost watchdog fades this back in under the tints — see
+        // FrostCanvas/snapLoop.)
+        tex.setAlpha(0f);
         addView(tex, new LayoutParams(-1, -1));
+
+        frost = new FrostCanvas(host);
+        addView(frost, new LayoutParams(-1, -1));
 
         sphere = new SphereCanvas(host);
         addView(sphere, new LayoutParams(-1, -1));
@@ -98,7 +130,7 @@ public class GhostView extends FrameLayout {
         readout.setGravity(Gravity.CENTER);
         readout.setPadding(dp(10), dp(7), dp(10), dp(7));
         readout.setBackgroundColor(Color.argb(165, 1, 16, 21));
-        readout.setText("◈ GHOST LENS — drag to spin the sphere");
+        readout.setText("◈ GHOST LENS — drag to tumble the sphere · swipe up from the bottom edge for the terminal");
         LayoutParams rp = new LayoutParams(-1, -2, Gravity.BOTTOM);
         rp.bottomMargin = dp(8); rp.leftMargin = dp(10); rp.rightMargin = dp(10);
         addView(readout, rp);
@@ -113,6 +145,8 @@ public class GhostView extends FrameLayout {
         sphere.setActive(true);
         refreshCamStatus();
         maybeOpenCamera();
+        snapHandler.removeCallbacks(snapLoop);
+        snapHandler.postDelayed(snapLoop, 250);
     }
 
     /** Mode left or activity paused: camera closes, sphere loop stops. */
@@ -121,6 +155,81 @@ public class GhostView extends FrameLayout {
         camWanted = false;
         closeCamera();
         sphere.setActive(false);
+        snapHandler.removeCallbacks(snapLoop);
+    }
+
+    // ---------- frosted-glass snapshot loop (v0.7.1) ----------
+    // TUNING KNOBS: SNAP_MS is how often we re-grab the feed (higher =
+    // cheaper + dreamier lag, lower = smoother); SNAP_DIV is the
+    // downscale factor (higher = meltier blur, cheaper; 10 ≈ 108x240
+    // on a 1080p phone). If a future device struggles, raise these two
+    // before touching anything else.
+    private static final long SNAP_MS = 150;
+    private static final int SNAP_DIV = 10;
+    private final Handler snapHandler = new Handler();
+    private long lastSnapOkAt = 0L;
+    private boolean snapStarved = false;
+    private final Runnable snapLoop = new Runnable() {
+        public void run() {
+            if (!active) return;
+            if (camDevice != null && tex.isAvailable()) {
+                try {
+                    int w = Math.max(2, tex.getWidth() / SNAP_DIV);
+                    int h = Math.max(2, tex.getHeight() / SNAP_DIV);
+                    if (w > 2 && h > 2) {
+                        Bitmap b = tex.getBitmap(w, h);
+                        if (b != null) {
+                            frost.setSnapshot(b);
+                            lastSnapOkAt = System.currentTimeMillis();
+                            if (snapStarved) { snapStarved = false; tex.setAlpha(0f); }
+                        }
+                    }
+                } catch (RuntimeException ex) { /* a missed frame is just a longer melt */ }
+                // Watchdog: camera open but snapshots starving for >1.2s
+                // (some devices won't serve getBitmap from an alpha-0
+                // TextureView) → degrade honestly: show the direct feed
+                // under the frost tints instead of a frozen frame.
+                if (!snapStarved && lastSnapOkAt > 0
+                        && System.currentTimeMillis() - lastSnapOkAt > 1200) {
+                    snapStarved = true;
+                    tex.setAlpha(1f);
+                    frost.setDirectFeed(true);
+                }
+            }
+            snapHandler.postDelayed(this, SNAP_MS);
+        }
+    };
+
+    // ---------- bottom-edge swipe-up → terminal (v0.7.1) ----------
+    /** The sphere owns most touches; we only steal a gesture that
+     *  STARTS in the bottom ~28dp edge zone and travels up — fast and
+     *  short (a fling) or long and deliberate both count. */
+    @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+        switch (e.getAction()) {
+            case MotionEvent.ACTION_DOWN:
+                gestureDownY = e.getY();
+                gestureDownAt = System.currentTimeMillis();
+                gestureFromEdge = getHeight() > 0 && e.getY() >= getHeight() - dp(28);
+                gestureFired = false;
+                return false;
+            case MotionEvent.ACTION_MOVE:
+                if (gestureFromEdge && !gestureFired) {
+                    float up = gestureDownY - e.getY();
+                    long dt = System.currentTimeMillis() - gestureDownAt;
+                    if (up > dp(56) || (up > dp(34) && dt < 250)) {
+                        gestureFired = true;
+                        host.onGhostSwipeUp();
+                        return true; // steal the rest of this gesture
+                    }
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent e) {
+        return gestureFired || super.onTouchEvent(e);
     }
 
     public boolean isActive() { return active; }
@@ -300,6 +409,79 @@ public class GhostView extends FrameLayout {
     void setReadout(String s) { readout.setText(s); }
 
     // ==================================================================
+    /** The frosted glass itself (v0.7.1): draws the latest tiny camera
+     *  snapshot scaled back up to full screen with bilinear filtering —
+     *  that round trip melts fine detail while shapes and colors stay
+     *  readable — then layers the glass: a milky cyan-white frost tint,
+     *  a soft diagonal sheen, and a gentle vignette. Fully opaque, so
+     *  the raw TextureView beneath is never directly visible. With no
+     *  snapshot yet (camera denied/off/error) it renders the same glass
+     *  over a dark base, so the honest status line keeps its backdrop.
+     *  In the watchdog's direct-feed fallback it draws ONLY the tints
+     *  (transparent base) so the live TextureView shows through them. */
+    class FrostCanvas extends View {
+        private Bitmap snap = null;
+        private boolean directFeed = false;
+        private final Paint imgPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+        private final Paint tintPaint = new Paint();
+        private final Paint sheenPaint = new Paint();
+        private final Paint vigPaint = new Paint();
+        private LinearGradient sheen;
+        private RadialGradient vignette;
+        private int gradW = -1, gradH = -1;
+
+        FrostCanvas(Context c) { super(c); }
+
+        void setSnapshot(Bitmap b) {
+            Bitmap old = snap;
+            snap = b;
+            if (old != null && old != b) old.recycle();
+            invalidate();
+        }
+
+        void setDirectFeed(boolean direct) {
+            if (direct == directFeed) return;
+            directFeed = direct;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth(), h = getHeight();
+            if (w == 0 || h == 0) return;
+            if (!directFeed) {
+                if (snap != null && !snap.isRecycled()) {
+                    canvas.drawBitmap(snap, null, new RectF(0, 0, w, h), imgPaint);
+                } else {
+                    canvas.drawColor(Color.rgb(3, 10, 14)); // dark deck under glass
+                }
+            }
+            if (gradW != w || gradH != h) {
+                gradW = w; gradH = h;
+                sheen = new LinearGradient(0, 0, w * 0.9f, h,
+                    new int[]{ Color.argb(64, 235, 252, 255), Color.argb(10, 235, 252, 255),
+                               Color.argb(0, 235, 252, 255), Color.argb(38, 200, 240, 250) },
+                    new float[]{ 0f, 0.38f, 0.62f, 1f }, Shader.TileMode.CLAMP);
+                float r = Math.max(w, h) * 0.78f;
+                vignette = new RadialGradient(w / 2f, h / 2f, r,
+                    new int[]{ Color.argb(0, 0, 8, 10), Color.argb(46, 0, 8, 10), Color.argb(96, 0, 6, 8) },
+                    new float[]{ 0f, 0.62f, 1f }, Shader.TileMode.CLAMP);
+            }
+            // milky frost tint — the "not fully transparent" part
+            tintPaint.setColor(Color.argb(directFeed ? 44 : 58, 186, 232, 242));
+            canvas.drawRect(0, 0, w, h, tintPaint);
+            tintPaint.setColor(Color.argb(22, 255, 255, 255));
+            canvas.drawRect(0, 0, w, h, tintPaint);
+            // diagonal sheen, like light sliding across glass
+            sheenPaint.setShader(sheen);
+            canvas.drawRect(0, 0, w, h, sheenPaint);
+            // vignette to seat the edges
+            vigPaint.setShader(vignette);
+            canvas.drawRect(0, 0, w, h, vigPaint);
+        }
+    }
+
+    // ==================================================================
     /** The sphere itself: pure Canvas, Handler-driven at ~30fps, only
      *  while the mode is active. All geometry derives from live view
      *  size every frame, so rotation just works. */
@@ -310,8 +492,14 @@ public class GhostView extends FrameLayout {
         private float[][] base = new float[0][]; // fibonacci unit points
         private int builtFor = -1;
         private boolean running = false;
-        private float rotY = 0.4f, rotX = -0.25f;
-        private float velY = 0f, velX = 0f;
+        // v0.7.1 FREE TUMBLE: orientation is a 3x3 rotation matrix
+        // (row-major) accumulated from axis-angle increments in view
+        // space — a drag rotates around the axis perpendicular to the
+        // drag direction, with NO clamp, snap-back or auto-level on
+        // any axis. Where Jeff leaves the sphere is where it stays.
+        private float[] rot = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        private final float[] flingAxis = { 0f, 1f, 0f };
+        private float flingSpeed = 0f; // rad/frame around flingAxis
         private boolean dragging = false;
         private float lastX, lastY, downX, downY;
         private long downAt;
@@ -322,6 +510,11 @@ public class GhostView extends FrameLayout {
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint iconPaint = new Paint();
+        private final Paint glowPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        // v0.7.1 glass treatment: pre-rendered radial discs — a cyan
+        // halo and a soft dark contact shadow — drawn under each icon
+        // so it reads as floating inside the frosted glass.
+        private Bitmap glowBmp, shadowBmp;
 
         SphereCanvas(Context c) {
             super(c);
@@ -332,6 +525,61 @@ public class GhostView extends FrameLayout {
             rimPaint.setStrokeWidth(dp(1));
             rimPaint.setColor(Color.argb(46, 0, 229, 255));
             iconPaint.setFilterBitmap(true);
+            glowBmp = radialDisc(Color.argb(130, 0, 229, 255));
+            shadowBmp = radialDisc(Color.argb(120, 0, 0, 0));
+            // starting pose ≈ the old fixed tilt (yaw 0.4, tilt -0.25)
+            applyRot(0f, 1f, 0f, 0.4f);
+            applyRot(1f, 0f, 0f, -0.25f);
+        }
+
+        private Bitmap radialDisc(int centerColor) {
+            int s = 96;
+            Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(b);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setShader(new RadialGradient(s / 2f, s / 2f, s / 2f,
+                new int[]{ centerColor, Color.argb(0, 0, 0, 0) },
+                new float[]{ 0f, 1f }, Shader.TileMode.CLAMP));
+            cv.drawRect(0, 0, s, s, p);
+            return b;
+        }
+
+        // ---- free-rotation math (axis-angle, view space) ----
+        /** Rotate the sphere by ang radians around the (already
+         *  normalized) axis (ax, ay, az), premultiplied so increments
+         *  compose in view space — trackball style, gimbal-free. */
+        private void applyRot(float ax, float ay, float az, float ang) {
+            float c = (float) Math.cos(ang), s = (float) Math.sin(ang), t = 1f - c;
+            float[] m = {
+                t * ax * ax + c,       t * ax * ay - s * az,   t * ax * az + s * ay,
+                t * ax * ay + s * az,  t * ay * ay + c,        t * ay * az - s * ax,
+                t * ax * az - s * ay,  t * ay * az + s * ax,   t * az * az + c
+            };
+            float[] r = rot;
+            rot = new float[]{
+                m[0] * r[0] + m[1] * r[3] + m[2] * r[6],
+                m[0] * r[1] + m[1] * r[4] + m[2] * r[7],
+                m[0] * r[2] + m[1] * r[5] + m[2] * r[8],
+                m[3] * r[0] + m[4] * r[3] + m[5] * r[6],
+                m[3] * r[1] + m[4] * r[4] + m[5] * r[7],
+                m[3] * r[2] + m[4] * r[5] + m[5] * r[8],
+                m[6] * r[0] + m[7] * r[3] + m[8] * r[6],
+                m[6] * r[1] + m[7] * r[4] + m[8] * r[7],
+                m[6] * r[2] + m[7] * r[5] + m[8] * r[8]
+            };
+        }
+
+        /** One drag step: the rotation axis is perpendicular to the
+         *  drag in screen space — drag right → yaw around Y, drag down
+         *  → pitch around X, diagonal → the true combined tumble. */
+        private void dragRot(float dx, float dy, float r) {
+            float len = (float) Math.hypot(dx, dy);
+            if (len < 0.25f || r <= 0) return;
+            float ang = len / r * 1.4f;
+            applyRot(dy / len, dx / len, 0f, ang);
+            // remember for the fling: same axis, a damped share of speed
+            flingAxis[0] = dy / len; flingAxis[1] = dx / len; flingAxis[2] = 0f;
+            flingSpeed = ang * 0.6f;
         }
 
         void setActive(boolean on) {
@@ -368,10 +616,15 @@ public class GhostView extends FrameLayout {
             public void run() {
                 if (!running) return;
                 if (!dragging) {
-                    velY *= 0.95f; velX *= 0.95f;
-                    rotY += 0.0035f + velY; // slow idle spin + fling residue
-                    rotX += velX;
-                    rotX = Math.max(-0.65f, Math.min(0.65f, rotX));
+                    // fling inertia: keep tumbling around the drag's
+                    // own axis, decaying naturally…
+                    if (flingSpeed > 0.0004f) {
+                        applyRot(flingAxis[0], flingAxis[1], flingAxis[2], flingSpeed);
+                        flingSpeed *= 0.95f;
+                    }
+                    // …under a gentle constant yaw drift (the old idle
+                    // spin). No leveling, no snap-back, ever.
+                    applyRot(0f, 1f, 0f, 0.0035f);
                 }
                 invalidate();
                 h.postDelayed(this, 33);
@@ -390,23 +643,20 @@ public class GhostView extends FrameLayout {
             float iconBase = dp(46);
             if (n > 60) iconBase *= (float) Math.sqrt(60.0 / n);
             iconBase = Math.max(dp(20), Math.min(dp(46), iconBase));
-            float cosY = (float) Math.cos(rotY), sinY = (float) Math.sin(rotY);
-            float cosX = (float) Math.cos(rotX), sinX = (float) Math.sin(rotX);
             float focal = 2.6f; // perspective strength, in sphere radii
             int newFront = -1; float bestZ = -Float.MAX_VALUE;
+            float[] m = rot; // the free-tumble orientation, applied whole
             for (int i = 0; i < n; i++) {
                 float x = base[i][0], y = base[i][1], z = base[i][2];
-                // rotate around Y, then tilt around X
-                float x1 = x * cosY + z * sinY;
-                float z1 = -x * sinY + z * cosY;
-                float y2 = y * cosX - z1 * sinX;
-                float z2 = y * sinX + z1 * cosX;
-                float persp = focal / (focal - z2);
-                px[i] = cx + x1 * R * persp;
-                py[i] = cy + y2 * R * persp;
-                pz[i] = z2;
+                float rx = m[0] * x + m[1] * y + m[2] * z;
+                float ry = m[3] * x + m[4] * y + m[5] * z;
+                float rz = m[6] * x + m[7] * y + m[8] * z;
+                float persp = focal / (focal - rz);
+                px[i] = cx + rx * R * persp;
+                py[i] = cy + ry * R * persp;
+                pz[i] = rz;
                 psc[i] = persp;
-                if (z2 > bestZ) { bestZ = z2; newFront = i; }
+                if (rz > bestZ) { bestZ = rz; newFront = i; }
             }
             // rim circle for depth cue
             canvas.drawCircle(cx, cy, R * 1.02f, rimPaint);
@@ -422,6 +672,18 @@ public class GhostView extends FrameLayout {
                 float scale = (0.45f + 0.75f * depth01) * psc[i] / 1.0f;
                 float size = iconBase * scale * (2.6f / focal); // normalize persp at center
                 int alpha = (int) (255 * (0.25f + 0.75f * Math.pow(depth01, 1.15)));
+                // v0.7.1 glass float: soft shadow disc just below the
+                // icon + a cyan halo behind it, both depth-faded with
+                // the icon so the whole sphere sits inside the glass.
+                float glowSize = size * 2.1f;
+                glowPaint.setAlpha((int) (110 * (0.3f + 0.7f * depth01)));
+                canvas.drawBitmap(shadowBmp, null,
+                    new RectF(px[i] - glowSize / 2, py[i] - glowSize / 2 + size * 0.14f,
+                              px[i] + glowSize / 2, py[i] + glowSize / 2 + size * 0.14f), glowPaint);
+                glowPaint.setAlpha((int) (120 * (0.25f + 0.75f * depth01)));
+                canvas.drawBitmap(glowBmp, null,
+                    new RectF(px[i] - glowSize / 2, py[i] - glowSize / 2,
+                              px[i] + glowSize / 2, py[i] + glowSize / 2), glowPaint);
                 iconPaint.setAlpha(alpha);
                 canvas.drawBitmap(b, null, new RectF(px[i] - size / 2, py[i] - size / 2, px[i] + size / 2, py[i] + size / 2), iconPaint);
                 if (i == newFront) {
@@ -430,6 +692,7 @@ public class GhostView extends FrameLayout {
                     canvas.drawCircle(px[i], py[i], rr, ringPaint);
                 }
             }
+            glowPaint.setAlpha(255);
             iconPaint.setAlpha(255);
             if (newFront != frontIdx && newFront >= 0) {
                 frontIdx = newFront;
@@ -443,22 +706,22 @@ public class GhostView extends FrameLayout {
                     dragging = true;
                     downX = lastX = e.getX(); downY = lastY = e.getY();
                     downAt = System.currentTimeMillis();
-                    velY = velX = 0f;
+                    flingSpeed = 0f;
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = e.getX() - lastX, dy = e.getY() - lastY;
                     lastX = e.getX(); lastY = e.getY();
                     float r = Math.max(1f, Math.min(getWidth(), getHeight()) * 0.40f);
-                    rotY += dx / r * 1.4f;
-                    rotX = Math.max(-0.65f, Math.min(0.65f, rotX + dy / r * 1.4f));
-                    velY = dx / r * 1.4f * 0.6f;
-                    velX = dy / r * 1.4f * 0.6f;
+                    dragRot(dx, dy, r); // free tumble — any direction, no limits
                     invalidate();
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     dragging = false;
+                    // a CANCEL usually means the bottom-edge swipe-up
+                    // stole the gesture — don't fling off a stolen drag
+                    if (e.getAction() == MotionEvent.ACTION_CANCEL) flingSpeed = 0f;
                     float moved = (float) Math.hypot(e.getX() - downX, e.getY() - downY);
                     if (e.getAction() == MotionEvent.ACTION_UP && moved < dp(12)
                             && System.currentTimeMillis() - downAt < 350) {

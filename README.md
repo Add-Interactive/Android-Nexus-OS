@@ -3,6 +3,55 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.7.1 — GHOST LENS, REFINED
+
+Jeff, after living in Ghost Lens: *"camera full screen, hide all of
+the app, make the SYS button on top transparent, swipe up from the
+bottom to get the terminal — so all you see is the apps. And make a
+glassy blurryish look to the camera, like looking through transparent
+glass but not fully."* Plus: *"the icon sphere needs full
+movability, all directions, no limits."* All of it is Ghost-Lens-only;
+the other five decks are untouched.
+
+- **Full-screen camera, no chrome.** In Ghost Lens the HUD bar, the
+  right-edge SYS tab and the terminal panel all hide, and the content
+  padding drops to zero so the feed runs edge to edge under the nav
+  bar. On screen: the glass, the sphere, the front-app readout — and
+  one floating element.
+- **Transparent SYS button.** The SYS button floats at its usual
+  top-left corner as ghosted glass: translucent fill, soft cyan
+  border, semi-transparent text. It still opens the SYS drawer, which
+  renders normally above the feed (the button politely hides while
+  the drawer is open).
+- **Swipe-up terminal.** The terminal is stowed by default. A swipe
+  up starting in the bottom ~28dp edge zone (a quick fling or a
+  deliberate drag both count) slides it up as a translucent overlay
+  at ~60% of screen height, prompt focused, keyboard raised. Stow it
+  with the ▾ grip on its top edge (tap or swipe down on it) or the
+  Back button. Pop-up windows still spawn and float above it; `mode`
+  typed there (or MODE in the drawer) is the way out of Ghost.
+- **Frosted glass feed.** The raw TextureView is now only a capture
+  source — never displayed. A frost layer snapshots a 1/10-scale
+  bitmap from it every ~150ms and draws that scaled back up with
+  bilinear filtering (the downscale/upscale round trip *is* the
+  blur), then lays on a milky cyan-white tint, a diagonal sheen and
+  a vignette. The scene behind stays recognizable — shapes and
+  colors clear, fine detail melted. If a device won't serve
+  snapshots from the hidden TextureView, a watchdog degrades
+  honestly to the direct feed under the same frost tints rather
+  than freezing. Camera honesty rules from v0.7 are unchanged.
+- **Free-tumble sphere.** The old yaw + clamped-tilt rotation is
+  gone. Orientation is an accumulated rotation matrix: a drag in
+  ANY direction tumbles the sphere around the axis perpendicular
+  to the drag (horizontal → yaw, vertical → pitch, diagonal → the
+  true combined roll), with **no angle limits, no snap-back, no
+  auto-leveling** — where you leave it is where it stays, under the
+  same gentle idle yaw. Fling inertia follows the drag's own axis
+  and decays naturally. Front-most highlight and tap-to-launch use
+  the fully tumbled positions, and every icon gained a soft cyan
+  halo + contact shadow so the sphere reads as floating *inside*
+  the glass.
+
 ## v0.7 — MODES
 
 Jeff: *"This [the Holo Deck] is one mode — I'd like a few different

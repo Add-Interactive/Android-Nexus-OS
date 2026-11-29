@@ -16,6 +16,7 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -38,6 +39,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -95,7 +97,15 @@ import java.util.Random;
  *  filterable app grid) and CONSOLE (pure terminal + status strip).
  *  The terminal bar, pop-up windows, SYS drawer and every command work
  *  identically in all six; windows always float above the mode. The
- *  `mode` command / picker window / drawer entry switch decks. */
+ *  `mode` command / picker window / drawer entry switch decks.
+ *  v0.7.1 GHOST LENS refinement (Jeff, after living in it): the camera
+ *  takes the FULL screen — HUD bar, edge tab and terminal panel all
+ *  hide; only the sphere, the readout and a transparent floating SYS
+ *  button remain. The terminal lives in a slide-up overlay summoned by
+ *  a swipe up from the bottom edge (grip tap/swipe-down or Back puts
+ *  it away). The feed itself is shown through frosted glass and the
+ *  sphere tumbles freely — both live in GhostView. Other decks are
+ *  untouched. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -144,6 +154,13 @@ public class MainActivity extends Activity {
     private ConstellationView constellationView;
     private GridDeckView gridDeckView;
     private boolean drawerOpen = false;
+    // ---- v0.7.1 GHOST LENS full-screen chrome ----
+    private LinearLayout hudBar;        // the top bar (hidden in GHOST)
+    private TextView sysTab;            // right-edge SYS pull tab (hidden in GHOST)
+    private Button ghostSysBtn;         // transparent floating SYS (GHOST only)
+    private FrameLayout ghostTermOverlay; // slide-up terminal host (GHOST only)
+    private TextView termGrip;          // ▾ grip atop the terminal in the overlay
+    private boolean ghostTermShown = false;
     private List<AppEntry> apps = new ArrayList<>();
     private final List<TermWindow> popups = new ArrayList<>();
     private TermWindow searchWindow = null;
@@ -277,8 +294,16 @@ public class MainActivity extends Activity {
         }
         if (holoCore != null) holoCore.setParallax(dP, dR);
         if (mainContent != null) {
-            mainContent.setTranslationX(dR * dp(1) * 0.16f);
-            mainContent.setTranslationY(-dP * dp(1) * 0.10f);
+            if (mode == MODE_GHOST) {
+                // v0.7.1: no content drift in Ghost Lens — the feed is
+                // exactly screen-sized; even a few dp of parallax would
+                // bare the root background at the edges.
+                mainContent.setTranslationX(0f);
+                mainContent.setTranslationY(0f);
+            } else {
+                mainContent.setTranslationX(dR * dp(1) * 0.16f);
+                mainContent.setTranslationY(-dP * dp(1) * 0.10f);
+            }
         }
         for (TermWindow w : popups) w.applyTilt(dP, dR);
     }
@@ -309,6 +334,14 @@ public class MainActivity extends Activity {
         orbitRing.setOnPickListener(e -> { launch(e); sealSearch(); });
         root.addView(orbitRing, new FrameLayout.LayoutParams(-1, -1));
 
+        // v0.7.1 GHOST LENS slide-up terminal overlay: sits BELOW the
+        // pop-up layer so windows spawned from it float above it, and
+        // below the scrim/drawer. Hidden except in GHOST with the
+        // terminal summoned. The real termPanel is re-parented into it.
+        ghostTermOverlay = new FrameLayout(this);
+        ghostTermOverlay.setVisibility(View.GONE);
+        root.addView(ghostTermOverlay, new FrameLayout.LayoutParams(-1, -1));
+
         // Pop-up terminal windows float in their own layer above main content.
         // Empty areas don't consume touches, so the terminal stays tappable.
         popupLayer = new FrameLayout(this);
@@ -317,6 +350,7 @@ public class MainActivity extends Activity {
 
         // top bar
         LinearLayout hud = new LinearLayout(this);
+        hudBar = hud;
         hud.setOrientation(LinearLayout.HORIZONTAL);
         hud.setGravity(Gravity.CENTER_VERTICAL);
         Button menuBtn = hudButton("☰ SYS");
@@ -379,6 +413,26 @@ public class MainActivity extends Activity {
         term.setBackgroundColor(Color.argb(168, 1, 12, 14)); // translucent: the core glows through
         term.setPadding(dp(10), dp(8), dp(10), dp(8));
         mainContent.addView(term, new LinearLayout.LayoutParams(-1, 0, 1));
+        // v0.7.1: ▾ grip on the terminal's top edge — only visible while
+        // the terminal rides in the GHOST slide-up overlay. Tap it, or
+        // swipe down on it, to put the terminal away.
+        termGrip = tv("▾ ── swipe down or tap to stow the terminal ── ▾", 10, DIM, true);
+        termGrip.setGravity(Gravity.CENTER);
+        termGrip.setPadding(0, dp(2), 0, dp(5));
+        termGrip.setVisibility(View.GONE);
+        termGrip.setOnClickListener(v -> hideGhostTerminal());
+        termGrip.setOnTouchListener(new View.OnTouchListener() {
+            float gy0;
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) { gy0 = e.getY(); return false; }
+                if (e.getAction() == MotionEvent.ACTION_MOVE && e.getY() - gy0 > dp(36)) {
+                    hideGhostTerminal();
+                    return true;
+                }
+                return false;
+            }
+        });
+        term.addView(termGrip);
         termOut = tv("", 11.5f, GREEN, true);
         termScroll = new ScrollView(this);
         termScroll.addView(termOut);
@@ -423,12 +477,37 @@ public class MainActivity extends Activity {
 
         // Right-edge pull tab
         TextView tab = tv("◀\nS\nY\nS", 11, CYAN, true);
+        sysTab = tab;
         tab.setGravity(Gravity.CENTER);
         tab.setBackgroundColor(Color.argb(190, 1, 20, 24));
         tab.setPadding(dp(5), dp(12), dp(5), dp(12));
         FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         tab.setOnClickListener(v -> toggleDrawer(true));
         root.addView(tab, tp);
+
+        // v0.7.1 GHOST LENS floating SYS: the ONLY chrome over the
+        // camera. Ghosted glass styling — translucent fill, soft cyan
+        // border, semi-transparent text — hovering at the top-left
+        // where the SYS button always lived. It is the topmost root
+        // child, so toggleDrawer hides it while the drawer is open
+        // (the drawer itself renders normally above the feed). Only
+        // visible in GHOST mode.
+        ghostSysBtn = new Button(this);
+        ghostSysBtn.setText("☰ SYS");
+        ghostSysBtn.setTextSize(11);
+        ghostSysBtn.setTextColor(Color.argb(205, 0, 229, 255));
+        ghostSysBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        GradientDrawable glassBtn = new GradientDrawable();
+        glassBtn.setColor(Color.argb(46, 8, 30, 38));
+        glassBtn.setStroke(dp(1), Color.argb(120, 0, 229, 255));
+        glassBtn.setCornerRadius(dp(6));
+        ghostSysBtn.setBackground(glassBtn);
+        ghostSysBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        ghostSysBtn.setVisibility(View.GONE);
+        ghostSysBtn.setOnClickListener(v -> toggleDrawer(true));
+        FrameLayout.LayoutParams gsp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
+        gsp.leftMargin = dp(14); gsp.topMargin = dp(14);
+        root.addView(ghostSysBtn, gsp);
 
         // Edge swipe: left edge -> open, swipe left -> close.
         // Any other horizontal drag on the empty background spins the
@@ -479,8 +558,21 @@ public class MainActivity extends Activity {
                     imeBottom = navBottom;
                 }
                 int bottom = Math.max(navBottom, imeBottom);
-                content.setPadding(content.getPaddingLeft(), content.getPaddingTop(),
-                    content.getPaddingRight(), mainBaseBottom + bottom);
+                if (mode == MODE_GHOST) {
+                    // v0.7.1: the camera runs FULL-BLEED in Ghost Lens —
+                    // no bottom padding, the feed slides under the nav
+                    // bar. The slide-up terminal overlay instead takes
+                    // the IME inset as its own bottom padding, so the
+                    // prompt rides above the keyboard while summoned.
+                    content.setPadding(content.getPaddingLeft(), content.getPaddingTop(),
+                        content.getPaddingRight(), 0);
+                    if (ghostTermOverlay != null) {
+                        ghostTermOverlay.setPadding(0, 0, 0, imeBottom);
+                    }
+                } else {
+                    content.setPadding(content.getPaddingLeft(), content.getPaddingTop(),
+                        content.getPaddingRight(), mainBaseBottom + bottom);
+                }
                 return insets;
             }
         });
@@ -581,14 +673,14 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.7", 11, DIM, true));
+        col.addView(tv("╚ system drawers v0.7.1", 11, DIM, true));
         addDrawerItem(col, "▸ MODE — SIX DECKS", v -> { toggleDrawer(false); spawnPopup("mode"); });
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
         addDrawerItem(col, "▸ WIFI TRACKER", v -> { toggleDrawer(false); spawnPopup("wifi"); });
         addDrawerItem(col, "▸ MEMORY", v -> { toggleDrawer(false); spawnPopup("mem"); });
         addDrawerItem(col, "▸ BATTERY", v -> { toggleDrawer(false); spawnPopup("batt"); });
         addDrawerItem(col, "▸ NEXT WORLD", v -> { toggleDrawer(false); cycleWorld(); });
-        addDrawerItem(col, "▸ TERMINAL", v -> { toggleDrawer(false); termIn.requestFocus(); });
+        addDrawerItem(col, "▸ TERMINAL", v -> { toggleDrawer(false); if (mode == MODE_GHOST) showGhostTerminal(); else termIn.requestFocus(); });
         addDrawerItem(col, "▸ ANDROID SETTINGS", v -> startActivity(new Intent(Settings.ACTION_SETTINGS)));
         addDrawerItem(col, "▸ DISPLAY SETTINGS", v -> startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS)));
         addDrawerItem(col, "▸ WIFI SETTINGS", v -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)));
@@ -620,6 +712,10 @@ public class MainActivity extends Activity {
         scrim.setVisibility(open ? View.VISIBLE : View.GONE);
         drawer.animate().translationX(open ? 0 : -dp(280)).setDuration(320)
             .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        // the GHOST floating SYS yields to the drawer it summoned
+        if (ghostSysBtn != null) {
+            ghostSysBtn.setVisibility(!open && mode == MODE_GHOST ? View.VISIBLE : View.GONE);
+        }
     }
 
     private AppEntry findApp(String query) {
@@ -969,7 +1065,10 @@ public class MainActivity extends Activity {
         if (headerBlock != null) headerBlock.setVisibility(mode == MODE_HOLO ? View.VISIBLE : View.GONE);
         if (consoleStrip != null) consoleStrip.setVisibility(mode == MODE_CONSOLE ? View.VISIBLE : View.GONE);
         if (modeBody != null) modeBody.setVisibility(fullTerm ? View.GONE : View.VISIBLE);
-        if (termPanel != null) {
+        // v0.7.1: GHOST hides the shell chrome and moves the terminal
+        // into its slide-up overlay; every other deck restores it.
+        applyGhostChrome(mode == MODE_GHOST);
+        if (termPanel != null && termPanel.getParent() == mainContent) {
             LinearLayout.LayoutParams lp = fullTerm
                 ? new LinearLayout.LayoutParams(-1, 0, 1)
                 : new LinearLayout.LayoutParams(-1, dp(118));
@@ -1028,6 +1127,110 @@ public class MainActivity extends Activity {
         if (gridDeckView != null) {
             gridDeckView.setVisibility(mode == MODE_GRID ? View.VISIBLE : View.GONE);
             if (mode == MODE_GRID && run) gridDeckView.setActive(true);
+        }
+    }
+
+    // ---------- v0.7.1 GHOST LENS full-screen chrome ----------
+    /** Lay the shell out for (or out of) GHOST LENS's full-screen
+     *  camera: HUD bar + edge tab hidden, content padding zeroed so
+     *  the feed runs edge to edge, and only the ghosted floating SYS
+     *  button left over the glass. The terminal panel MOVES — out of
+     *  the column into the slide-up overlay on GHOST (hidden until
+     *  summoned), back into the column on every other deck. */
+    private void applyGhostChrome(boolean ghost) {
+        if (hudBar != null) hudBar.setVisibility(ghost ? View.GONE : View.VISIBLE);
+        if (sysTab != null) sysTab.setVisibility(ghost ? View.GONE : View.VISIBLE);
+        if (ghostSysBtn != null) ghostSysBtn.setVisibility(ghost && !drawerOpen ? View.VISIBLE : View.GONE);
+        if (mainContent != null) {
+            if (ghost) mainContent.setPadding(0, 0, 0, 0);
+            else mainContent.setPadding(dp(16), dp(20), dp(16), dp(10));
+        }
+        if (termPanel == null || ghostTermOverlay == null || mainContent == null) return;
+        if (ghost) {
+            if (termPanel.getParent() != ghostTermOverlay) {
+                detach(termPanel);
+                ghostTermOverlay.addView(termPanel, ghostTermParams());
+            }
+            if (termGrip != null) termGrip.setVisibility(View.VISIBLE);
+            ghostTermOverlay.setVisibility(ghostTermShown ? View.VISIBLE : View.GONE);
+        } else {
+            ghostTermShown = false;
+            if (termPanel.getParent() != mainContent) {
+                detach(termPanel);
+                // termPanel was the column's last child — appending restores it
+                mainContent.addView(termPanel, new LinearLayout.LayoutParams(-1, 0, 1));
+            }
+            if (termPanel != null) termPanel.setTranslationY(0f);
+            if (termGrip != null) termGrip.setVisibility(View.GONE);
+            ghostTermOverlay.setVisibility(View.GONE);
+            hideKeyboard();
+        }
+        if (rootView != null) rootView.requestApplyInsets();
+    }
+
+    private void detach(View v) {
+        if (v.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) v.getParent()).removeView(v);
+        }
+    }
+
+    /** Overlay terminal geometry: bottom-anchored at ~60% of the root
+     *  height — tall enough to work in, short enough that the sphere
+     *  and the glass stay visible above it. */
+    private FrameLayout.LayoutParams ghostTermParams() {
+        int h = rootView != null ? (int) (rootView.getHeight() * 0.60f) : 0;
+        if (h <= 0) h = dp(420);
+        return new FrameLayout.LayoutParams(-1, h, Gravity.BOTTOM);
+    }
+
+    private void hideKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && termIn != null) imm.hideSoftInputFromWindow(termIn.getWindowToken(), 0);
+        } catch (Exception ex) { /* keyboard state is cosmetic here */ }
+    }
+
+    /** GhostView detected the bottom-edge swipe-up. */
+    void onGhostSwipeUp() {
+        if (mode == MODE_GHOST) showGhostTerminal();
+    }
+
+    /** Slide the terminal up over the Ghost Lens feed, focus the
+     *  prompt and raise the keyboard. Pop-up windows still spawn and
+     *  float above it (their layer sits above the overlay). */
+    public void showGhostTerminal() {
+        if (mode != MODE_GHOST || ghostTermShown || ghostTermOverlay == null || termPanel == null) return;
+        ghostTermShown = true;
+        termPanel.setLayoutParams(ghostTermParams()); // re-anchor at current root height
+        ghostTermOverlay.setVisibility(View.VISIBLE);
+        termPanel.setTranslationY(termPanel.getHeight() > 0 ? termPanel.getHeight() : dp(420));
+        termPanel.animate().translationY(0f).setDuration(260)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        if (termIn != null) {
+            termIn.requestFocus();
+            try {
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) imm.showSoftInput(termIn, InputMethodManager.SHOW_IMPLICIT);
+            } catch (Exception ex) { /* focus alone usually raises it */ }
+        }
+        print("ghost lens: terminal up — ▾ grip, a swipe-down on the grip, or Back stows it. 'mode' switches decks from here.");
+    }
+
+    /** Stow the slide-up terminal: back to pure sphere + glass. */
+    public void hideGhostTerminal() {
+        if (!ghostTermShown) return;
+        ghostTermShown = false;
+        hideKeyboard();
+        if (termPanel != null && ghostTermOverlay != null) {
+            final int h = termPanel.getHeight() > 0 ? termPanel.getHeight() : dp(420);
+            termPanel.animate().translationY(h).setDuration(220)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(() -> {
+                    if (!ghostTermShown && ghostTermOverlay != null) ghostTermOverlay.setVisibility(View.GONE);
+                    if (termPanel != null) termPanel.setTranslationY(0f);
+                }).start();
+        } else if (ghostTermOverlay != null) {
+            ghostTermOverlay.setVisibility(View.GONE);
         }
     }
 
@@ -1161,7 +1364,7 @@ public class MainActivity extends Activity {
 
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.7 — MODES",
+            "NEXUS OS v0.7.1 — MODES",
             "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them",
             "boot: depth engine ........ " + (sensorOk ? "OK — tilt the phone, windows drift in 3D" : "NO SENSOR — STATIC DEPTH"),
             "boot: inset shield ........ OK — prompt rides above nav + keyboard",
@@ -1316,7 +1519,7 @@ public class MainActivity extends Activity {
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
             print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
-            print("shell  : Nexus OS v0.7 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
+            print("shell  : Nexus OS v0.7.1 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
         } else if (low.equals("about")) {
             print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {
@@ -1368,6 +1571,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (ghostTermShown) { hideGhostTerminal(); return; } // v0.7.1: Back stows the Ghost terminal first
         if (!popups.isEmpty()) { popups.get(popups.size() - 1).close(); return; }
         if (drawerOpen) toggleDrawer(false);
         // a launcher does not exit on Back
