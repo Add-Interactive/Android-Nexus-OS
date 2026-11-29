@@ -9,6 +9,14 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <!-- GHOST LENS (v0.7): the see-through mode's live rear-camera feed.
+         Requested at runtime the first time GHOST LENS is entered; if
+         denied (or no camera exists) the mode falls back honestly to
+         the sphere over a dark deck — the feed is never faked. The
+         camera feature is NOT required, so camera-less devices still
+         install and every other mode works. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <queries><intent><action android:name="android.intent.action.MAIN"/></intent></queries>
     <application android:label="@string/app_name" android:icon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"

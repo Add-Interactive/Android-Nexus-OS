@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.pm.ResolveInfo;
@@ -83,7 +84,18 @@ import java.util.Random;
  *  cap rises to 4 so the constellation plus one user window can coexist.
  *  v0.6.1: rotation no longer reloads the deck — the manifest declares
  *  configChanges and onConfigurationChanged re-clamps windows, re-runs
- *  the inset shield and re-baselines tilt instead of recreating. */
+ *  the inset shield and re-baselines tilt instead of recreating.
+ *  v0.7 MODES: Jeff: "this is one mode — make a few different ones."
+ *  The Holo Deck is now MODE 1 of 6 home-screen presentations of the
+ *  same OS. A mode framework (persisted in SharedPreferences) swaps
+ *  what fills the deck between the HUD bar and the terminal: HOLO DECK
+ *  (the original), GHOST LENS (live camera + every app on a rotating
+ *  3D sphere), CAROUSEL (apps on a spinning cylinder band),
+ *  CONSTELLATION (apps as star-nodes on a chart), GRID DECK (a fast
+ *  filterable app grid) and CONSOLE (pure terminal + status strip).
+ *  The terminal bar, pop-up windows, SYS drawer and every command work
+ *  identically in all six; windows always float above the mode. The
+ *  `mode` command / picker window / drawer entry switch decks. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -104,6 +116,33 @@ public class MainActivity extends Activity {
     private HoloCoreView holoCore;
     private OrbitRing orbitRing;
     private boolean coreOn = true;
+
+    // ---- v0.7 MODES ----
+    static final int MODE_HOLO = 0, MODE_GHOST = 1, MODE_CAROUSEL = 2,
+                     MODE_CONSTELLATION = 3, MODE_GRID = 4, MODE_CONSOLE = 5;
+    static final String[] MODE_NAMES = {
+        "HOLO DECK", "GHOST LENS", "CAROUSEL", "CONSTELLATION", "GRID DECK", "CONSOLE"
+    };
+    static final String[] MODE_DESCS = {
+        "the original — world art, holographic core, orbiting search icons",
+        "see-through phone: live camera + every app on a rotating 3D sphere",
+        "apps on a spinning 3D cylinder band — drag, fling, tap to launch",
+        "apps as glowing star-nodes on a chart — tap a star, tap again to launch",
+        "the speed deck — clean app grid with a live filter, no theatrics",
+        "the purist deck — full-screen terminal, world dimmed, status strip"
+    };
+    private int mode = MODE_HOLO;
+    private boolean resumed = false;
+    private String titleBase = "  NEXUS OS // HOLO DECK";
+    private LinearLayout headerBlock;   // clock/date/status/telemetry (HOLO only)
+    private LinearLayout termPanel;     // terminal scroll + input row
+    private FrameLayout modeBody;       // per-mode presentation area
+    private TextView statusLine;        // the magenta one-liner under the clock
+    private TextView consoleStrip;      // CONSOLE mode's thin visual status strip
+    private GhostView ghostView;
+    private CarouselView carouselView;
+    private ConstellationView constellationView;
+    private GridDeckView gridDeckView;
     private boolean drawerOpen = false;
     private List<AppEntry> apps = new ArrayList<>();
     private final List<TermWindow> popups = new ArrayList<>();
@@ -148,9 +187,16 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
+        // v0.7: the chosen deck persists across restarts (default HOLO DECK)
+        try {
+            SharedPreferences prefs = getSharedPreferences("nexusos", Context.MODE_PRIVATE);
+            mode = prefs.getInt("mode", MODE_HOLO);
+            if (mode < 0 || mode >= MODE_NAMES.length) mode = MODE_HOLO;
+        } catch (Exception ex) { mode = MODE_HOLO; }
         loadApps();
         initSensors();
         buildUi();
+        applyMode(false); // lay the persisted deck out before the boot log rolls
         bootSequence();
         tickClock();
     }
@@ -276,28 +322,59 @@ public class MainActivity extends Activity {
         Button menuBtn = hudButton("☰ SYS");
         menuBtn.setOnClickListener(v -> toggleDrawer(true));
         hud.addView(menuBtn);
-        hudTitle = tv("  NEXUS OS // HOLO DECK", 17, CYAN, true);
+        hudTitle = tv(titleBase, 17, CYAN, true);
         hudTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         hud.addView(hudTitle, new LinearLayout.LayoutParams(0, -2, 1));
         battView = tv("BAT --%", 12, GREEN, true);
         hud.addView(battView);
         mainContent.addView(hud);
 
+        // Header block (clock/date/status/telemetry) — HOLO DECK shows it;
+        // the other decks give that space to their presentation instead.
+        headerBlock = new LinearLayout(this);
+        headerBlock.setOrientation(LinearLayout.VERTICAL);
+        mainContent.addView(headerBlock);
         clockView = tv("00:00:00", 36, PALE, true);
         clockView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         clockView.setPadding(0, dp(6), 0, 0);
-        mainContent.addView(clockView);
+        headerBlock.addView(clockView);
         dateView = tv("", 12, DIM, true);
-        mainContent.addView(dateView);
-        TextView status = tv("▸ HOLO DECK ONLINE · ICONS SEALED — TYPE TO SEARCH · MATCHES ORBIT THE CORE", 10.5f, MAGENTA, true);
-        status.setPadding(0, dp(3), 0, dp(2));
-        mainContent.addView(status);
+        headerBlock.addView(dateView);
+        statusLine = tv("▸ HOLO DECK ONLINE · ICONS SEALED — TYPE TO SEARCH · MATCHES ORBIT THE CORE", 10.5f, MAGENTA, true);
+        statusLine.setPadding(0, dp(3), 0, dp(2));
+        headerBlock.addView(statusLine);
         telemetryView = tv("", 10, DIM, true);
         telemetryView.setPadding(0, 0, 0, dp(6));
-        mainContent.addView(telemetryView);
+        headerBlock.addView(telemetryView);
+
+        // CONSOLE mode's thin visual status strip (battery/RAM/clock) —
+        // visual + text even in the purist deck. Hidden in other modes.
+        consoleStrip = tv("", 10.5f, GREEN, true);
+        consoleStrip.setPadding(0, dp(2), 0, dp(4));
+        consoleStrip.setVisibility(View.GONE);
+        mainContent.addView(consoleStrip);
+
+        // Mode body: the per-deck presentation area. Mode views are built
+        // once and swapped by visibility; only the active one runs.
+        modeBody = new FrameLayout(this);
+        modeBody.setVisibility(View.GONE);
+        mainContent.addView(modeBody, new LinearLayout.LayoutParams(-1, 0, 1));
+        ghostView = new GhostView(this);
+        ghostView.setVisibility(View.GONE);
+        modeBody.addView(ghostView, new FrameLayout.LayoutParams(-1, -1));
+        carouselView = new CarouselView(this);
+        carouselView.setVisibility(View.GONE);
+        modeBody.addView(carouselView, new FrameLayout.LayoutParams(-1, -1));
+        constellationView = new ConstellationView(this);
+        constellationView.setVisibility(View.GONE);
+        modeBody.addView(constellationView, new FrameLayout.LayoutParams(-1, -1));
+        gridDeckView = new GridDeckView(this);
+        gridDeckView.setVisibility(View.GONE);
+        modeBody.addView(gridDeckView, new FrameLayout.LayoutParams(-1, -1));
 
         // Terminal panel
         LinearLayout term = new LinearLayout(this);
+        termPanel = term;
         term.setOrientation(LinearLayout.VERTICAL);
         term.setBackgroundColor(Color.argb(168, 1, 12, 14)); // translucent: the core glows through
         term.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -364,7 +441,7 @@ public class MainActivity extends Activity {
                 if (e.getAction() == MotionEvent.ACTION_MOVE) {
                     float dxStep = e.getX() - lastX;
                     lastX = e.getX();
-                    if (holoCore != null && coreOn && x0 >= dp(28) && Math.abs(dxStep) > 1f) {
+                    if (holoCore != null && coreOn && mode == MODE_HOLO && x0 >= dp(28) && Math.abs(dxStep) > 1f) {
                         holoCore.addSpin(dxStep * 2.0f);
                     }
                     return false;
@@ -450,6 +527,7 @@ public class MainActivity extends Activity {
         else if (kind.equals("stats")) { winH = dp(215); }
         else if (kind.equals("mem")) { winW = dp(330); winH = dp(330); }  // visual composition + text needs the room
         else if (kind.equals("batt")) { winW = dp(320); winH = dp(320); } // ring gauge + history + readouts
+        else if (kind.equals("mode")) { winW = dp(320); winH = dp(352); } // six deck rows + descriptions
         if (layerW > 0) winW = Math.min(winW, Math.max(dp(220), layerW - dp(16)));
         int left = dp(12) + (popSpawnCount % 3) * dp(26);
         int top = dp(76) + (popSpawnCount % 3) * dp(36);
@@ -470,7 +548,7 @@ public class MainActivity extends Activity {
         });
         w.start();
         w.materialize(); // v0.5: projector flicker-in instead of a plain fade
-        if (kind.equals("index") && orbitRing != null) orbitRing.show(apps);
+        if (kind.equals("index") && orbitRing != null && mode == MODE_HOLO) orbitRing.show(apps);
         if (!kind.equals("search")) print("pop ▸ " + w.getTitleText() + " — drag its title bar · ✕ or Back seals it");
         return w;
     }
@@ -503,7 +581,8 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.6.1", 11, DIM, true));
+        col.addView(tv("╚ system drawers v0.7", 11, DIM, true));
+        addDrawerItem(col, "▸ MODE — SIX DECKS", v -> { toggleDrawer(false); spawnPopup("mode"); });
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
         addDrawerItem(col, "▸ WIFI TRACKER", v -> { toggleDrawer(false); spawnPopup("wifi"); });
         addDrawerItem(col, "▸ MEMORY", v -> { toggleDrawer(false); spawnPopup("mem"); });
@@ -573,8 +652,9 @@ public class MainActivity extends Activity {
         }
         List<AppEntry> hits = searchApps(q);
         searchWindow.setSearchResults(q, hits);
-        // v0.5: the top matches also take orbit around the holo core
-        if (orbitRing != null) orbitRing.show(hits);
+        // v0.5: the top matches also take orbit around the holo core —
+        // a HOLO DECK flourish; other decks keep the plain window list
+        if (orbitRing != null && mode == MODE_HOLO) orbitRing.show(hits);
     }
 
     private void sealSearch() {
@@ -594,6 +674,7 @@ public class MainActivity extends Activity {
             || low.equals("apps") || low.equals("ls") || low.equals("list") || low.equals("hide")
             || low.equals("wifi") || low.equals("world") || low.startsWith("world ")
             || low.equals("core")
+            || low.equals("mode") || low.startsWith("mode ")
             || low.equals("mem") || low.equals("memory") || low.equals("batt")
             || low.equals("pop") || low.startsWith("pop ");
     }
@@ -797,6 +878,13 @@ public class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == 43) { // CAMERA — GHOST LENS
+            boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            print(granted ? "ghost lens: camera permission granted — the deck goes see-through."
+                          : "ghost lens: camera permission denied — the sphere floats over a dark deck. No feed is faked, ever.");
+            if (ghostView != null) ghostView.onPermissionResult(granted);
+            return;
+        }
         if (code != 42) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             print("wifi: permission granted — tracker live. Contacts are real scan results only.");
@@ -806,6 +894,141 @@ public class MainActivity extends Activity {
             print("wifi: permission denied — tracker stays dark. No fake contacts, ever.");
         }
         pushWifiToWindows();
+    }
+
+    // ---------- v0.7 MODES ----------
+    public int modeCount() { return MODE_NAMES.length; }
+    public String modeName(int i) { return MODE_NAMES[i]; }
+    public String modeDesc(int i) { return MODE_DESCS[i]; }
+    public int currentMode() { return mode; }
+
+    boolean cameraPermissionGranted() {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    void requestCameraPermission() {
+        try { requestPermissions(new String[]{ Manifest.permission.CAMERA }, 43); }
+        catch (Exception ex) { print("ghost lens: permission request failed — grant CAMERA in Settings > Apps > Nexus OS > Permissions."); }
+    }
+
+    /** Switch the home-screen deck. Persists the choice, re-lays the
+     *  shell (header / mode body / terminal sizing), starts the new
+     *  deck's engine and stops the old one. Windows, drawer, commands
+     *  and the terminal itself are untouched — they ride above modes. */
+    public void setMode(int newMode) {
+        if (newMode < 0 || newMode >= MODE_NAMES.length) {
+            print("ERR: mode takes 1-" + MODE_NAMES.length + " or a name — 'mode' opens the menu");
+            return;
+        }
+        boolean changed = newMode != mode;
+        mode = newMode;
+        try {
+            getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().putInt("mode", mode).apply();
+        } catch (Exception ex) { /* persistence is a nicety, not a gate */ }
+        applyMode(true);
+        if (changed) {
+            print("mode ▸ " + MODE_NAMES[mode] + " — " + MODE_DESCS[mode]);
+            if (mode == MODE_GHOST && !cameraPermissionGranted()) {
+                print("ghost lens: the see-through feed needs the CAMERA permission — requesting it now.");
+                print("ghost lens: the feed never leaves the screen; nothing is recorded or stored.");
+                requestCameraPermission();
+            }
+        }
+    }
+
+    /** Resolve `mode <arg>`: a number 1-6, or a name fragment. */
+    private void runModeCommand(String arg) {
+        if (arg.isEmpty()) { spawnPopup("mode"); return; }
+        try {
+            int n = Integer.parseInt(arg);
+            setMode(n - 1);
+            return;
+        } catch (NumberFormatException ex) { /* fall through to name match */ }
+        String a = arg.toLowerCase(Locale.US);
+        for (int i = 0; i < MODE_NAMES.length; i++) {
+            String nm = MODE_NAMES[i].toLowerCase(Locale.US);
+            if (nm.startsWith(a) || nm.replace(" ", "").startsWith(a.replace(" ", ""))) { setMode(i); return; }
+        }
+        if (a.startsWith("holo")) setMode(MODE_HOLO);
+        else if (a.startsWith("ghost")) setMode(MODE_GHOST);
+        else if (a.startsWith("car")) setMode(MODE_CAROUSEL);
+        else if (a.startsWith("const")) setMode(MODE_CONSTELLATION);
+        else if (a.startsWith("grid")) setMode(MODE_GRID);
+        else if (a.startsWith("conso")) setMode(MODE_CONSOLE);
+        else print("ERR: no deck matches '" + arg + "' — 'mode' opens the menu");
+    }
+
+    /** Lay out the shell for the current mode and start/stop engines.
+     *  Called at boot (announce=false) and on every switch. */
+    private void applyMode(boolean announce) {
+        if (mainContent == null) return; // buildUi not finished yet
+        titleBase = "  NEXUS OS // " + MODE_NAMES[mode];
+        if (hudTitle != null) hudTitle.setText(titleBase);
+
+        boolean fullTerm = mode == MODE_HOLO || mode == MODE_CONSOLE;
+        if (headerBlock != null) headerBlock.setVisibility(mode == MODE_HOLO ? View.VISIBLE : View.GONE);
+        if (consoleStrip != null) consoleStrip.setVisibility(mode == MODE_CONSOLE ? View.VISIBLE : View.GONE);
+        if (modeBody != null) modeBody.setVisibility(fullTerm ? View.GONE : View.VISIBLE);
+        if (termPanel != null) {
+            LinearLayout.LayoutParams lp = fullTerm
+                ? new LinearLayout.LayoutParams(-1, 0, 1)
+                : new LinearLayout.LayoutParams(-1, dp(118));
+            termPanel.setLayoutParams(lp);
+        }
+        if (statusLine != null) {
+            switch (mode) {
+                case MODE_GHOST: statusLine.setText("▸ GHOST LENS · SEE-THROUGH SPHERE"); break;
+                case MODE_CAROUSEL: statusLine.setText("▸ CAROUSEL · SPIN THE BAND"); break;
+                case MODE_CONSTELLATION: statusLine.setText("▸ CONSTELLATION · STAR CHART"); break;
+                case MODE_GRID: statusLine.setText("▸ GRID DECK · EVERY APP, ONE TAP"); break;
+                case MODE_CONSOLE: statusLine.setText("▸ CONSOLE · TERMINAL ONLY"); break;
+                default: statusLine.setText("▸ HOLO DECK ONLINE · ICONS SEALED — TYPE TO SEARCH · MATCHES ORBIT THE CORE");
+            }
+        }
+
+        // world art per deck: ghost hides it (the camera replaces it),
+        // console nearly kills it, carousel/grid dim it, chart keeps it.
+        if (worldView != null) {
+            if (mode == MODE_GHOST) {
+                worldView.setVisibility(View.INVISIBLE);
+                worldView.stop();
+            } else {
+                worldView.setVisibility(View.VISIBLE);
+                worldView.setAlpha(mode == MODE_CONSOLE ? 0.18f : mode == MODE_CAROUSEL ? 0.5f
+                    : mode == MODE_GRID ? 0.35f : mode == MODE_CONSTELLATION ? 0.8f : 1f);
+                if (resumed) worldView.start();
+            }
+        }
+        // the GL core belongs to HOLO DECK alone
+        if (holoCore != null) {
+            if (mode == MODE_HOLO && coreOn && !holoCore.failed()) {
+                holoCore.setVisibility(View.VISIBLE);
+                if (resumed) holoCore.onResume();
+            } else {
+                holoCore.onPause();
+                holoCore.setVisibility(View.GONE);
+            }
+        }
+        if (orbitRing != null && mode != MODE_HOLO) orbitRing.hide();
+
+        // per-deck engines: exactly one runs, and only while resumed
+        boolean run = resumed;
+        if (ghostView != null) {
+            ghostView.setVisibility(mode == MODE_GHOST ? View.VISIBLE : View.GONE);
+            if (mode == MODE_GHOST && run) ghostView.activate(); else ghostView.deactivate();
+        }
+        if (carouselView != null) {
+            carouselView.setVisibility(mode == MODE_CAROUSEL ? View.VISIBLE : View.GONE);
+            carouselView.setActive(mode == MODE_CAROUSEL && run);
+        }
+        if (constellationView != null) {
+            constellationView.setVisibility(mode == MODE_CONSTELLATION ? View.VISIBLE : View.GONE);
+            constellationView.setActive(mode == MODE_CONSTELLATION && run);
+        }
+        if (gridDeckView != null) {
+            gridDeckView.setVisibility(mode == MODE_GRID ? View.VISIBLE : View.GONE);
+            if (mode == MODE_GRID && run) gridDeckView.setActive(true);
+        }
     }
 
     // ---------- real telemetry ----------
@@ -938,17 +1161,17 @@ public class MainActivity extends Activity {
 
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.6 — HOLO DECK",
+            "NEXUS OS v0.7 — MODES",
             "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them",
             "boot: depth engine ........ " + (sensorOk ? "OK — tilt the phone, windows drift in 3D" : "NO SENSOR — STATIC DEPTH"),
             "boot: inset shield ........ OK — prompt rides above nav + keyboard",
-            "boot: holo projectors ..... CALIBRATING",
+            "boot: mode deck ........... " + MODE_NAMES[mode] + " — 'mode' opens the menu · six decks, one OS",
             "boot: popup terminals ..... READY ('pop' · 'pop eq' · 'pop stats' · 'pop mem' · 'pop batt' · 'wifi')",
-            "boot: constellation ....... STANDING BY — syslog + memory + battery, visual + text",
+            "boot: constellation ....... " + (mode == MODE_HOLO ? "STANDING BY — syslog + memory + battery, visual + text" : "HELD — the constellation belongs to HOLO DECK; this deck starts clear"),
             "boot: wifi tracker ........ APP ONLINE — real contacts only, never faked",
             "boot: app index ........... SEALED",
-            "icons stay hidden. type an app name — matches orbit the core + open in a window.",
-            "drag the background to spin the core. type 'help' for commands."
+            "icons stay hidden. type an app name — matches open in a floating window.",
+            "type 'mode' for the six decks. type 'help' for commands."
         };
         for (int i = 0; i < lines.length; i++) {
             final String line = lines[i];
@@ -956,6 +1179,7 @@ public class MainActivity extends Activity {
         }
         // the HOLO DECK ONLINE moment: the core materializes as the boot lands
         handler.postDelayed(() -> {
+            if (mode != MODE_HOLO) { print("◈ " + MODE_NAMES[mode] + " ONLINE — 'mode' switches decks."); return; }
             if (holoCore != null && coreOn && !holoCore.failed()) {
                 holoCore.materialize();
                 print("◈ HOLO DECK ONLINE — holographic core projected. 'core' toggles it.");
@@ -967,17 +1191,21 @@ public class MainActivity extends Activity {
         // v0.6 BOOT CONSTELLATION: three visual+text windows materialize in
         // cascade (syslog, memory, battery), each announced in the boot log
         // as it comes up. Cap is 4, so one user window can still join them.
-        handler.postDelayed(() -> { print("boot: constellation ▸ syslog.stream — materializing"); spawnPopup("syslog"); }, 2900);
-        handler.postDelayed(() -> { print("boot: constellation ▸ memory.core — materializing"); spawnPopup("mem"); }, 3500);
-        handler.postDelayed(() -> { print("boot: constellation ▸ power.cell — materializing"); spawnPopup("batt"); }, 4100);
+        // v0.7: the constellation is a HOLO DECK ritual — other decks
+        // (above all GHOST LENS) start with a clear view.
+        if (mode == MODE_HOLO) {
+            handler.postDelayed(() -> { print("boot: constellation ▸ syslog.stream — materializing"); spawnPopup("syslog"); }, 2900);
+            handler.postDelayed(() -> { print("boot: constellation ▸ memory.core — materializing"); spawnPopup("mem"); }, 3500);
+            handler.postDelayed(() -> { print("boot: constellation ▸ power.cell — materializing"); spawnPopup("batt"); }, 4100);
+        }
         handler.postDelayed(glitchLoop, 14000 + rng.nextInt(6000));
     }
 
     /** Subtle glitch/flicker on the title while the boot log rolls.
      *  v0.5: the holographic core tears in sync with the title. */
     private void glitchTitle() {
-        if (holoCore != null && coreOn) holoCore.triggerGlitch();
-        final String clean = "  NEXUS OS // HOLO DECK";
+        if (holoCore != null && coreOn && mode == MODE_HOLO) holoCore.triggerGlitch();
+        final String clean = titleBase;
         final String glyphs = "ネクサスハカー▚▞#%@";
         final Random r = new Random();
         for (int i = 0; i < 14; i++) {
@@ -1003,13 +1231,17 @@ public class MainActivity extends Activity {
         print("nexus@os:~$ " + cmd);
         String low = cmd.toLowerCase(Locale.US);
         if (low.equals("help")) {
-            print("commands: help · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|mem|batt|wifi] · wifi · world [n] · core · sys · battery · storage · time · clear");
-            print("or just type an app name — matches orbit the core and open in a floating window; tap one to launch.");
+            print("commands: help · mode [1-6|name] · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|mem|batt|wifi] · wifi · world [n] · core · sys · battery · storage · time · clear");
+            print("modes: 1 HOLO DECK · 2 GHOST LENS (camera sphere) · 3 CAROUSEL · 4 CONSTELLATION · 5 GRID DECK · 6 CONSOLE — 'mode' opens the menu; the choice persists.");
+            print("or just type an app name — matches open in a floating window (and orbit the core on the Holo Deck); tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
+        } else if (low.equals("mode") || low.startsWith("mode ")) {
+            runModeCommand(low.equals("mode") ? "" : low.substring(5).trim());
         } else if (low.equals("core")) {
+            if (mode != MODE_HOLO) print("core lives on the HOLO DECK — toggling it now; 'mode holo' to see it.");
             coreOn = !coreOn;
             if (holoCore != null) {
-                if (coreOn) {
+                if (coreOn && mode == MODE_HOLO) {
                     holoCore.setVisibility(View.VISIBLE);
                     holoCore.onResume();
                     holoCore.materialize();
@@ -1084,7 +1316,7 @@ public class MainActivity extends Activity {
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
             print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
-            print("shell  : Nexus OS v0.6.1 HOLO DECK · Add Interactive Studio");
+            print("shell  : Nexus OS v0.7 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
         } else if (low.equals("about")) {
             print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {
@@ -1105,6 +1337,12 @@ public class MainActivity extends Activity {
         dateView.setText(new SimpleDateFormat("EEEE · MMMM d, yyyy", Locale.US).format(new Date()).toUpperCase(Locale.US));
         battView.setText("BAT " + batteryPct() + "%");
         telemetryView.setText(telemetryLine());
+        if (consoleStrip != null && mode == MODE_CONSOLE) {
+            long[] ram = ramBytes();
+            consoleStrip.setText("▦ BAT " + batteryPct() + "% · RAM " + fmtBytes(ram[1]) + "/" + fmtBytes(ram[0])
+                + " FREE · " + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date())
+                + " · UP " + uptimeStr() + " · " + apps.size() + " APPS");
+        }
         handler.postDelayed(tick, 1000);
     }
 
@@ -1138,9 +1376,12 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         loadApps();
+        resumed = true;
         baseSet = false; // re-baseline the depth engine to the pose in hand
-        if (holoCore != null && coreOn && !holoCore.failed()) holoCore.onResume();
-        if (worldView != null) worldView.start();
+        if (holoCore != null && coreOn && mode == MODE_HOLO && !holoCore.failed()) holoCore.onResume();
+        // world + mode engines restart through applyMode (GHOST keeps the
+        // world stopped — the camera is the backdrop there)
+        applyMode(false);
         if (sensorMgr != null) {
             if (rotSensor != null) sensorMgr.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_UI);
             else {
@@ -1152,8 +1393,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        resumed = false;
         if (holoCore != null) holoCore.onPause();
         if (worldView != null) worldView.stop();
+        // mode engines stop with the activity — above all the GHOST LENS
+        // camera, which must never run while the deck isn't on screen
+        if (ghostView != null) ghostView.deactivate();
+        if (carouselView != null) carouselView.setActive(false);
+        if (constellationView != null) constellationView.setActive(false);
         if (sensorMgr != null) sensorMgr.unregisterListener(sensorListener);
     }
 

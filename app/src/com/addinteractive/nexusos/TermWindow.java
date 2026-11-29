@@ -38,6 +38,7 @@ import android.widget.FrameLayout;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.text.SimpleDateFormat;
@@ -319,6 +320,18 @@ public class TermWindow extends LinearLayout {
                 close();
             });
             addView(gv, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else if (kind.equals("mode")) {
+            // v0.7 mode picker: six decks, tap one to switch the home screen
+            body = null; scroll = null;
+            ListView lv = new ListView(host);
+            lv.setDividerHeight(dp(1));
+            lv.setPadding(dp(4), dp(4), dp(4), dp(4));
+            lv.setAdapter(new ModeAdapter());
+            lv.setOnItemClickListener((p, v, pos, id) -> {
+                host.setMode(pos);
+                close();
+            });
+            addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
             // text kinds: syslog / review / apps
             if (kind.equals("syslog")) {
@@ -351,6 +364,7 @@ public class TermWindow extends LinearLayout {
             case "batt":   return "power.cell — live";
             case "search": return "query: ";
             case "index":  return "app index — all targets";
+            case "mode":   return "mode select — six decks, one OS";
             default:       return kind;
         }
     }
@@ -616,6 +630,42 @@ public class TermWindow extends LinearLayout {
             row.addView(exec);
             row.setOnClickListener(v -> { host.launch(e); close(); });
             searchList.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+    }
+
+    /** v0.7 mode picker rows: number + name (+ ACTIVE marker) over a
+     *  one-line description, all read live from the host's mode table. */
+    class ModeAdapter extends BaseAdapter {
+        public int getCount() { return host.modeCount(); }
+        public Object getItem(int i) { return host.modeName(i); }
+        public long getItemId(int i) { return i; }
+        public View getView(int pos, View cv, ViewGroup parent) {
+            LinearLayout row;
+            TextView name, desc;
+            if (cv instanceof LinearLayout) {
+                row = (LinearLayout) cv;
+                name = (TextView) row.getChildAt(0);
+                desc = (TextView) row.getChildAt(1);
+            } else {
+                row = new LinearLayout(host);
+                row.setOrientation(VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                name = new TextView(host);
+                name.setTextSize(13);
+                name.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                row.addView(name);
+                desc = new TextView(host);
+                desc.setTextSize(10);
+                desc.setTextColor(MainActivity.DIM);
+                desc.setTypeface(Typeface.MONOSPACE);
+                desc.setPadding(0, dp(2), 0, 0);
+                row.addView(desc);
+            }
+            boolean current = pos == host.currentMode();
+            name.setText((pos + 1) + " · " + host.modeName(pos) + (current ? "  ◂ ACTIVE" : ""));
+            name.setTextColor(current ? MainActivity.MAGENTA : MainActivity.CYAN);
+            desc.setText(host.modeDesc(pos));
+            return row;
         }
     }
 

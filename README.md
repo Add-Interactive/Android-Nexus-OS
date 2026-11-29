@@ -3,6 +3,86 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.7 — MODES
+
+Jeff: *"This [the Holo Deck] is one mode — I'd like a few different
+ones, like one that uses the camera to make it look like the phone is
+see-through with your icons floating in a 3D sphere that rotates
+around to pick app, with depth and fading for better visuals. Make a
+mode menu and add 5 more UI modes."* Done: the Holo Deck is now
+**mode 1 of 6**. Every mode is a home-screen presentation of the same
+OS — the terminal command bar, the pop-up windows layer, the SYS
+drawer, and every command work identically in all six, and windows
+always float above the mode. The choice **persists across restarts**
+(SharedPreferences) and defaults to HOLO DECK.
+
+**The mode menu** — type `mode` (or tap MODE in the SYS drawer) for a
+picker window listing all six decks with one-line descriptions; tap
+one to switch. `mode <1-6>` and `mode <name>` switch directly.
+Switching prints a terminal line announcing the deck.
+
+1. **HOLO DECK** — the original, unchanged: world art, the OpenGL
+   holographic core, the orbiting search ring, the big clock header,
+   and the boot constellation (syslog + memory + battery windows).
+   The constellation is a Holo Deck ritual now — other decks boot
+   with a clear view.
+2. **GHOST LENS** — the flagship. A **live rear-camera feed**
+   (Camera2 into a TextureView) fills the deck so the phone looks
+   see-through, and **every installed launchable app floats on a
+   rotating 3D sphere** over it: fibonacci-sphere distribution,
+   perspective projection, depth driving scale (front ≈1.2x, back
+   ≈0.45x), alpha (front 1.0, back ≈0.25) and draw order. Slow idle
+   spin, drag to spin with fling inertia; the front-most icon wears a
+   magenta ring and its name shows in the readout bar; tap any
+   front-half icon to launch it. A slim terminal bar stays at the
+   bottom; pop-up windows work as always.
+   **Camera honesty notes:** the CAMERA permission is requested at
+   runtime the first time GHOST LENS is entered (never at install).
+   Denied, no camera, or a camera error → an honest status line over a
+   dark deck and the sphere keeps working — the feed is the real
+   camera or it is nothing; no frame is ever faked, nothing is
+   recorded or stored. The camera opens only while GHOST LENS is the
+   active mode *and* the activity is resumed, and closes the moment
+   either stops being true. The manifest declares the camera feature
+   `required="false"`, so camera-less devices still install.
+3. **CAROUSEL** — apps on a horizontal **3D cylinder band** over
+   dimmed world art. Drag or fling to spin with inertia; the band
+   eases to the nearest app. The centered app is large, ringed, and
+   named; sides shrink and fade with depth. Tap the center app to
+   launch it; tap a visible side icon to spin it to center.
+4. **CONSTELLATION** — apps as **glowing star-nodes on a 2.5D star
+   map** over the world art: deterministic per-app positions across
+   three depth layers (far = small/dim, near = big/bright), slow
+   per-layer drift, twinkle, and faint lines linking neighbours. Tap
+   a node and it pulses while the readout names the app; tap the node
+   again — or tap the readout — to launch.
+5. **GRID DECK** — the speed mode: a clean holographic **full-screen
+   app grid** (every app, icon + label tiles) with a **search field
+   at the top that filters live** as you type. Tap to launch. No
+   sphere, no core, no theatrics.
+6. **CONSOLE** — the purist mode: **full-screen terminal** with the
+   world art nearly killed, no core or ring, maximum scrollback —
+   plus a thin visual status strip on top (battery %, RAM free,
+   clock, uptime, app count), because visual + text is still the law.
+
+**Under the hood:** modes are views in a single `modeBody` frame
+between the HUD bar and the terminal panel, built once and swapped by
+visibility; exactly one mode engine runs at a time, and only while
+the activity is resumed (the sphere, carousel and constellation are
+plain-Canvas Handler loops at ~25–30fps that pause when covered or
+inactive). Outside HOLO DECK and CONSOLE the terminal panel becomes a
+slim 118dp bar; the search window keeps working everywhere, but the
+orbit ring only flies on the Holo Deck. All mode geometry derives
+from live view size each frame, so the v0.6.1 no-reload rotation
+handling works in every mode (the GHOST LENS preview session rebuilds
+itself on a size change). All modes read the one app list the host
+scans — nothing rescans per mode.
+
+**First-device-test watch list:** GHOST LENS camera framing (the
+center-crop transform is the standard Camera2 recipe but is untested
+on Jeff's sensor), sphere density/feel with a real app count,
+carousel snap feel, and constellation node spacing on a tall screen.
+
 ## v0.6.1 — rotation fix
 
 Jeff: *"When I rotate the phone from portrait to landscape the app
@@ -286,10 +366,14 @@ export ANDROID_HOME=... JAVA_HOME=...
   (syslog + memory + battery), visual memory composition with an
   honest "what's using memory", visual battery gauge + charge
   history~~ — **done**
+- ~~v0.7: MODES — six switchable decks (Holo Deck, Ghost Lens camera
+  sphere, Carousel, Constellation, Grid Deck, Console) with a mode
+  menu and a persisted choice~~ — **done** (Jeff redirected this slot
+  from theme packs to modes)
 - Still open from the old roadmap: right-side pop-up drawer (widgets / system
   stats), terminal history + autocomplete
-- v0.7: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
-- v0.8: gesture commands, voice command line, widget deck
+- v0.8: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
+- v0.9: gesture commands, voice command line, widget deck
 - More apps for the OS, now that the Tracker set the pattern: a system
   monitor app (gauges + syslog promoted), a world/gallery app
 
@@ -310,5 +394,12 @@ Usage Access check + settings round-trip and the UsageStats list on a
 real device, battery broadcast cadence, and the charge-history graph
 (it samples only while the BATTERY window is open, so a fresh window
 always starts with an empty history — by design).
+v0.7 additions, also compile/package-verified only: the GHOST LENS
+camera (permission flow, preview framing/transform on a real sensor,
+session rebuild on rotation, clean close on mode switch/pause), the
+sphere's density and tap accuracy with a real app count, carousel
+inertia/snap feel, constellation node spacing and tap targets on a
+tall screen, grid filter behaviour with the keyboard up, per-mode
+terminal-bar ergonomics, and mode persistence across a cold restart.
 
 Part of the Nexus OS family — sibling of the Windows Nexus OS living desktop.
