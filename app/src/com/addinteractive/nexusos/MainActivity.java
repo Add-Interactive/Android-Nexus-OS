@@ -1,7 +1,9 @@
 package com.addinteractive.nexusos;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -16,6 +18,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.net.wifi.ScanResult;
+import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -30,15 +34,11 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
-import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.GridView;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -51,15 +51,18 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 
-/** Nexus OS v0.3 — helicopter-HUD hacker terminal launcher.
- *  The home screen is a full-screen terminal over an animated grid world with
- *  a pilot HUD (reticle, pitch ladder, compass, artificial horizon — all fed
- *  by the real orientation sensor). App icons stay hidden until you type:
- *  search-to-reveal. The full grid exists only as a temporary `apps` index.
- *  v0.3: the prompt rides window insets so it always sits above the nav bar
- *  and the keyboard; `pop` spawns draggable pop-up terminal windows (live
- *  syslog / code review / app-index scan); periodic RGB-split glitch bursts
- *  and a blinking block cursor keep it cinematic. */
+/** Nexus OS v0.4 — the living-world terminal launcher.
+ *  Jeff retired the flight HUD: no more reticle/compass/horizon. Instead the
+ *  home screen is Gizmo's world — the anime-hacker wallpaper scenes with
+ *  Gizmo in them, Ken Burns drifting and crossfading behind a faint
+ *  starfield hologram — and the pop-up terminal windows float in 3D space:
+ *  real device tilt (the old orientation link, repurposed) drives parallax
+ *  rotation/drift per window depth. Windows got visual: an AMBIENT eq, real
+ *  bar gauges, and an Aliens-style Wi-Fi motion tracker fed by real
+ *  WifiManager scans (never fake contacts). Search results now open inside
+ *  their own terminal window instead of a list above the prompt.
+ *  The v0.3 inset shield stays: the prompt always rides above the nav bar
+ *  and the keyboard. Telemetry stays real. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -73,23 +76,32 @@ public class MainActivity extends Activity {
     private TextView clockView, dateView, battView, termOut, telemetryView, hudTitle, cursorView;
     private EditText termIn;
     private ScrollView termScroll;
-    private GridView grid;
     private FrameLayout drawer, scrim, popupLayer;
-    private LinearLayout resultsBox, indexOverlay;
-    private HudView hudView;
+    private LinearLayout mainContent;
+    private WorldView worldView;
     private boolean drawerOpen = false;
-    private boolean indexOpen = false;
     private List<AppEntry> apps = new ArrayList<>();
     private final List<TermWindow> popups = new ArrayList<>();
+    private TermWindow searchWindow = null;
     private int popSpawnCount = 0;
-    private static final String[] POP_KINDS = { "syslog", "review", "apps" };
+    private static final String[] POP_KINDS = { "syslog", "review", "apps", "eq", "stats" };
 
-    // orientation sensors (real data; degrade gracefully when absent)
+    // orientation sensors — v0.4 drives the 3D parallax depth engine
     private SensorManager sensorMgr;
     private Sensor rotSensor, accelSensor, magSensor;
     private boolean sensorOk = false;
     private float[] accelVals, magVals;
     private float smHeading = -1f, smPitch = 0f, smRoll = 0f;
+    private float basePitch = 0f, baseRoll = 0f;
+    private boolean baseSet = false;
+    private float lastDP = 999f, lastDR = 999f;
+
+    // wifi tracker state (real scans only)
+    private WifiManager wifiMgr;
+    private List<ScanResult> lastScan = null;
+    private long lastScanMs = 0;
+    private final List<TermWindow> wifiWindows = new ArrayList<>();
+    private boolean scanReceiverRegistered = false;
 
     static class AppEntry {
         String label; Drawable icon; ComponentName comp;
@@ -133,7 +145,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ---------- sensors ----------
+    // ---------- sensors / 3D parallax ----------
     private void initSensors() {
         sensorMgr = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         if (sensorMgr == null) return;
@@ -162,7 +174,6 @@ public class MainActivity extends Activity {
             float heading = (float) ((Math.toDegrees(orient[0]) + 360) % 360);
             float pitch = (float) Math.toDegrees(orient[1]);
             float roll = (float) Math.toDegrees(orient[2]);
-            // light smoothing so the HUD feels like an instrument, not a jitterbug
             if (smHeading < 0) { smHeading = heading; smPitch = pitch; smRoll = roll; }
             else {
                 double diff = ((heading - smHeading + 540) % 360) - 180;
@@ -170,79 +181,96 @@ public class MainActivity extends Activity {
                 smPitch += (pitch - smPitch) * 0.18f;
                 smRoll += (roll - smRoll) * 0.18f;
             }
-            if (hudView != null) hudView.setOrientation(smHeading, smPitch, smRoll);
+            applyParallax(smPitch, smRoll);
         }
     };
+
+    /** Depth engine: tilt deltas are measured against the pose the phone was
+     *  in when the screen resumed (baseline), clamped, then fanned out by
+     *  layer — the world drifts least (and opposite), the terminal a touch,
+     *  each window by its own depth factor. */
+    private void applyParallax(float pitch, float roll) {
+        if (!baseSet) { basePitch = pitch; baseRoll = roll; baseSet = true; }
+        float dP = Math.max(-22f, Math.min(22f, pitch - basePitch));
+        float dR = Math.max(-22f, Math.min(22f, roll - baseRoll));
+        if (Math.abs(dP - lastDP) < 0.4f && Math.abs(dR - lastDR) < 0.4f) return;
+        lastDP = dP; lastDR = dR;
+        if (worldView != null) {
+            worldView.setTranslationX(-dR * dp(1) * 0.55f);
+            worldView.setTranslationY(dP * dp(1) * 0.40f);
+        }
+        if (mainContent != null) {
+            mainContent.setTranslationX(dR * dp(1) * 0.16f);
+            mainContent.setTranslationY(-dP * dp(1) * 0.10f);
+        }
+        for (TermWindow w : popups) w.applyTilt(dP, dR);
+    }
 
     // ---------- UI ----------
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
-        root.addView(new StarfieldView(this), new FrameLayout.LayoutParams(-1, -1));
-        hudView = new HudView(this);
-        hudView.setClickable(false);
-        root.addView(hudView, new FrameLayout.LayoutParams(-1, -1));
-        if (sensorOk && smHeading >= 0) hudView.setOrientation(smHeading, smPitch, smRoll);
+        // deepest layer: Gizmo's living world (wallpaper scenes, Ken Burns)
+        worldView = new WorldView(this);
+        root.addView(worldView, new FrameLayout.LayoutParams(-1, -1));
+        // hologram layer: the old starfield/grid, now faint over the art
+        StarfieldView holo = new StarfieldView(this);
+        holo.setOverlayMode(true);
+        holo.setClickable(false);
+        root.addView(holo, new FrameLayout.LayoutParams(-1, -1));
 
-        LinearLayout main = new LinearLayout(this);
-        main.setOrientation(LinearLayout.VERTICAL);
-        main.setPadding(dp(16), dp(52), dp(16), dp(10));
-        root.addView(main, new FrameLayout.LayoutParams(-1, -1));
+        mainContent = new LinearLayout(this);
+        mainContent.setOrientation(LinearLayout.VERTICAL);
+        mainContent.setPadding(dp(16), dp(20), dp(16), dp(10));
+        root.addView(mainContent, new FrameLayout.LayoutParams(-1, -1));
 
-        // Pop-up terminal windows live in their own layer above main content
-        // (below the index overlay / drawer). Empty areas don't consume
-        // touches, so the terminal underneath stays tappable.
+        // Pop-up terminal windows float in their own layer above main content.
+        // Empty areas don't consume touches, so the terminal stays tappable.
         popupLayer = new FrameLayout(this);
         popupLayer.setClickable(false);
         root.addView(popupLayer, new FrameLayout.LayoutParams(-1, -1));
 
-        // HUD bar
+        // top bar
         LinearLayout hud = new LinearLayout(this);
         hud.setOrientation(LinearLayout.HORIZONTAL);
         hud.setGravity(Gravity.CENTER_VERTICAL);
         Button menuBtn = hudButton("☰ SYS");
         menuBtn.setOnClickListener(v -> toggleDrawer(true));
         hud.addView(menuBtn);
-        hudTitle = tv("  NEXUS OS // HUD", 17, CYAN, true);
+        hudTitle = tv("  NEXUS OS // WORLD", 17, CYAN, true);
         hudTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         hud.addView(hudTitle, new LinearLayout.LayoutParams(0, -2, 1));
         battView = tv("BAT --%", 12, GREEN, true);
         hud.addView(battView);
-        main.addView(hud);
+        mainContent.addView(hud);
 
         clockView = tv("00:00:00", 36, PALE, true);
         clockView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         clockView.setPadding(0, dp(6), 0, 0);
-        main.addView(clockView);
+        mainContent.addView(clockView);
         dateView = tv("", 12, DIM, true);
-        main.addView(dateView);
-        TextView status = tv("▸ TERMINAL ONLINE · ICONS SEALED — TYPE TO SEARCH · 'apps' OPENS THE INDEX", 10.5f, MAGENTA, true);
+        mainContent.addView(dateView);
+        TextView status = tv("▸ TERMINAL ONLINE · ICONS SEALED — TYPE TO SEARCH · RESULTS OPEN IN A WINDOW", 10.5f, MAGENTA, true);
         status.setPadding(0, dp(3), 0, dp(2));
-        main.addView(status);
+        mainContent.addView(status);
         telemetryView = tv("", 10, DIM, true);
         telemetryView.setPadding(0, 0, 0, dp(6));
-        main.addView(telemetryView);
+        mainContent.addView(telemetryView);
 
-        // Terminal panel — the whole home screen now
+        // Terminal panel
         LinearLayout term = new LinearLayout(this);
         term.setOrientation(LinearLayout.VERTICAL);
         term.setBackgroundColor(Color.argb(205, 1, 12, 14));
         term.setPadding(dp(10), dp(8), dp(10), dp(8));
-        main.addView(term, new LinearLayout.LayoutParams(-1, 0, 1));
+        mainContent.addView(term, new LinearLayout.LayoutParams(-1, 0, 1));
         termOut = tv("", 11.5f, GREEN, true);
         termScroll = new ScrollView(this);
         termScroll.addView(termOut);
         term.addView(termScroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        // Search-to-reveal results: hidden until typing matches an app
-        resultsBox = new LinearLayout(this);
-        resultsBox.setOrientation(LinearLayout.VERTICAL);
-        resultsBox.setVisibility(View.GONE);
-        term.addView(resultsBox, new LinearLayout.LayoutParams(-1, -2));
-
         LinearLayout inRow = new LinearLayout(this);
         inRow.setOrientation(LinearLayout.HORIZONTAL);
         inRow.setGravity(Gravity.CENTER_VERTICAL);
-        inRow.addView(tv("nexus@hud:~$ ", 12, CYAN, true));
+        inRow.addView(tv("nexus@os:~$ ", 12, CYAN, true));
         cursorView = tv("▊", 12, MAGENTA, true);
         inRow.addView(cursorView);
         termIn = new EditText(this);
@@ -251,24 +279,19 @@ public class MainActivity extends Activity {
         termIn.setBackgroundColor(Color.TRANSPARENT);
         termIn.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         termIn.setImeOptions(EditorInfo.IME_ACTION_GO);
-        termIn.setHint("type an app name — icons reveal as you type");
+        termIn.setHint("type an app name — matches open in a window");
         termIn.setHintTextColor(DIM);
         termIn.setOnEditorActionListener((v, a, e) -> { runCommand(termIn.getText().toString()); return true; });
         termIn.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
             public void onTextChanged(CharSequence s, int st, int b, int c) { }
-            public void afterTextChanged(Editable s) { updateResults(s.toString()); }
+            public void afterTextChanged(Editable s) { handleSearchText(s.toString()); }
         });
         inRow.addView(termIn, new LinearLayout.LayoutParams(0, -2, 1));
         Button run = hudButton("RUN ▸");
         run.setOnClickListener(v -> runCommand(termIn.getText().toString()));
         inRow.addView(run);
         term.addView(inRow);
-
-        // Temporary full-grid index overlay (hidden by default)
-        indexOverlay = buildIndexOverlay();
-        indexOverlay.setVisibility(View.GONE);
-        root.addView(indexOverlay, new FrameLayout.LayoutParams(-1, -1));
 
         // Scrim + side drawer (slides in from the left)
         scrim = new FrameLayout(this);
@@ -305,20 +328,17 @@ public class MainActivity extends Activity {
         });
 
         setContentView(root);
-        applyInsetsHandling(root, main);
+        applyInsetsHandling(root, mainContent);
         root.requestApplyInsets();
         handler.post(blinkCursor);
     }
 
-    /** THE portrait bug fix: targetSdk 36 enforces edge-to-edge, so the
-     *  content draws under the nav bar unless we pad for it. Listen for
-     *  WindowInsets and pad the bottom of the content (and the index
-     *  overlay) by the LARGER of the navigation-bar and IME insets — the
-     *  prompt line then always sits above both the on-screen buttons and
-     *  the keyboard, in portrait and landscape, keyboard open or closed. */
+    /** The v0.3 portrait fix, kept intact: targetSdk 36 enforces
+     *  edge-to-edge, so pad the content bottom by the LARGER of the
+     *  navigation-bar and IME insets — the prompt always sits above both
+     *  the on-screen buttons and the keyboard. */
     private void applyInsetsHandling(View rootView, final LinearLayout content) {
         final int mainBaseBottom = dp(10);
-        final int indexBaseBottom = dp(12);
         rootView.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 int navBottom, imeBottom;
@@ -327,17 +347,12 @@ public class MainActivity extends Activity {
                     Insets im = insets.getInsets(WindowInsets.Type.ime());
                     navBottom = nb.bottom; imeBottom = im.bottom;
                 } else {
-                    // pre-API-30 fallback: system window inset covers the nav bar
                     navBottom = insets.getSystemWindowInsetBottom();
                     imeBottom = navBottom;
                 }
                 int bottom = Math.max(navBottom, imeBottom);
                 content.setPadding(content.getPaddingLeft(), content.getPaddingTop(),
                     content.getPaddingRight(), mainBaseBottom + bottom);
-                if (indexOverlay != null) {
-                    indexOverlay.setPadding(indexOverlay.getPaddingLeft(), indexOverlay.getPaddingTop(),
-                        indexOverlay.getPaddingRight(), indexBaseBottom + bottom);
-                }
                 return insets;
             }
         });
@@ -351,67 +366,70 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** Periodic cinematic glitch burst: glyph-scramble the title and kick an
-     *  RGB-split burst on the HUD, every ~15-25s. Cheap: a handful of
-     *  postDelayed runnables, no per-frame work added. */
+    /** Periodic cinematic glitch burst on the title, every ~15-25s. */
     private final Runnable glitchLoop = new Runnable() {
         public void run() {
             glitchTitle();
-            if (hudView != null) hudView.triggerGlitch();
             handler.postDelayed(this, 15000 + rng.nextInt(10000));
         }
     };
 
-    private LinearLayout buildIndexOverlay() {
-        LinearLayout o = new LinearLayout(this);
-        o.setOrientation(LinearLayout.VERTICAL);
-        o.setBackgroundColor(Color.argb(238, 1, 10, 14));
-        o.setPadding(dp(16), dp(52), dp(16), dp(12));
-        TextView head = tv("▸ APP INDEX — TEMPORARY · 'hide' OR BACK TO SEAL", 12, MAGENTA, true);
-        head.setPadding(0, 0, 0, dp(10));
-        o.addView(head);
-        grid = new GridView(this);
-        grid.setNumColumns(4);
-        grid.setVerticalSpacing(dp(14));
-        grid.setHorizontalSpacing(dp(8));
-        grid.setAdapter(new AppAdapter());
-        grid.setOnItemClickListener((p, v, pos, id) -> { popIcon(v); showIndex(false); launch(apps.get(pos)); });
-        o.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
-        return o;
-    }
-
-    private void showIndex(boolean show) {
-        indexOpen = show;
-        indexOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show && grid != null) ((AppAdapter) grid.getAdapter()).notifyDataSetChanged();
-    }
-
-    // ---------- pop-up terminal windows ----------
-    /** Spawn a floating terminal window (max 3). kind: syslog | review | apps.
-     *  Windows cascade down-right, scale/fade in with a glow border, drag by
-     *  their title bar, and seal with ✕ or Back — they never trap the main
-     *  terminal: the popup layer lets empty-area touches fall through. */
-    private void spawnPopup(String kind) {
-        if (popups.size() >= 3) { print("pop: max 3 windows aloft — seal one with ✕ first"); return; }
+    // ---------- pop-up terminal windows (3D) ----------
+    /** Spawn a floating terminal window (max 3). Search/index windows are
+     *  "special": if the sky is full they evict the oldest ordinary window
+     *  instead of failing. Depths are (re)assigned back-to-front after each
+     *  spawn so the front window always tilts the most. */
+    private TermWindow spawnPopup(String kind) {
+        boolean special = kind.equals("search") || kind.equals("index");
+        if (popups.size() >= 3) {
+            if (!special) { print("pop: max 3 windows aloft — seal one with ✕ first"); return null; }
+            TermWindow victim = null;
+            for (TermWindow w : popups) if (w != searchWindow) { victim = w; break; }
+            if (victim != null) victim.close();
+            if (popups.size() >= 3) { print("pop: max 3 windows aloft — seal one with ✕ first"); return null; }
+        }
         final TermWindow w = new TermWindow(this, kind, popSpawnCount);
         int layerW = popupLayer.getWidth(), layerH = popupLayer.getHeight();
         int winW = dp(300), winH = dp(215);
+        if (kind.equals("wifi")) { winW = dp(320); winH = dp(330); }
+        else if (kind.equals("search")) { winW = dp(320); winH = dp(300); }
+        else if (kind.equals("index")) { winW = dp(320); winH = dp(320); }
+        else if (kind.equals("eq")) { winH = dp(185); }
+        else if (kind.equals("stats")) { winH = dp(215); }
         if (layerW > 0) winW = Math.min(winW, Math.max(dp(220), layerW - dp(16)));
         int left = dp(12) + (popSpawnCount % 3) * dp(26);
-        int top = dp(92) + (popSpawnCount % 3) * dp(36);
+        int top = dp(76) + (popSpawnCount % 3) * dp(36);
         if (layerW > 0) left = Math.min(left, Math.max(dp(4), layerW - winW - dp(6)));
-        if (layerH > 0) top = Math.min(top, Math.max(dp(64), layerH - winH - dp(140)));
+        if (layerH > 0) top = Math.min(top, Math.max(dp(48), layerH - winH - dp(140)));
         popSpawnCount++;
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(winW, winH);
         lp.leftMargin = left; lp.topMargin = top;
         popupLayer.addView(w, lp);
         popups.add(w);
-        w.setOnCloseListener(tw -> { popupLayer.removeView(tw); popups.remove(tw); });
+        assignDepths();
+        w.setOnCloseListener(tw -> {
+            popupLayer.removeView(tw);
+            popups.remove(tw);
+            if (tw == searchWindow) searchWindow = null;
+            assignDepths();
+        });
         w.setScaleX(0.85f); w.setScaleY(0.85f); w.setAlpha(0f);
         w.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220)
             .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
         w.start();
-        print("pop ▸ " + w.getTitleText() + " — drag its title bar · ✕ or Back seals it");
+        if (!kind.equals("search")) print("pop ▸ " + w.getTitleText() + " — drag its title bar · ✕ or Back seals it");
+        return w;
+    }
+
+    private void assignDepths() {
+        int n = popups.size();
+        for (int i = 0; i < n; i++) {
+            float d = (n == 1) ? 0.9f : 0.55f + 0.45f * i / (n - 1);
+            popups.get(i).setDepth(d);
+        }
+        // re-apply current tilt so new depths take effect immediately
+        lastDP = 999f; lastDR = 999f;
+        applyParallax(smPitch, smRoll);
     }
 
     private Button hudButton(String s) {
@@ -431,8 +449,10 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.3", 11, DIM, true));
-        addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); showIndex(true); });
+        col.addView(tv("╚ system drawers v0.4", 11, DIM, true));
+        addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
+        addDrawerItem(col, "▸ WIFI TRACKER", v -> { toggleDrawer(false); spawnPopup("wifi"); });
+        addDrawerItem(col, "▸ NEXT WORLD", v -> { toggleDrawer(false); cycleWorld(); });
         addDrawerItem(col, "▸ TERMINAL", v -> { toggleDrawer(false); termIn.requestFocus(); });
         addDrawerItem(col, "▸ ANDROID SETTINGS", v -> startActivity(new Intent(Settings.ACTION_SETTINGS)));
         addDrawerItem(col, "▸ DISPLAY SETTINGS", v -> startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS)));
@@ -465,46 +485,6 @@ public class MainActivity extends Activity {
         scrim.setVisibility(open ? View.VISIBLE : View.GONE);
         drawer.animate().translationX(open ? 0 : -dp(280)).setDuration(320)
             .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
-        if (open) drawer.animate().rotationY(0).start();
-    }
-
-    private void popIcon(View v) {
-        v.setCameraDistance(dp(28) * getResources().getDisplayMetrics().density);
-        v.animate().rotationX(18).rotationY(-14).scaleX(1.18f).scaleY(1.18f).setDuration(110)
-            .withEndAction(() -> v.animate().rotationX(0).rotationY(0).scaleX(1).scaleY(1).setDuration(220).start())
-            .start();
-    }
-
-    class AppAdapter extends BaseAdapter {
-        public int getCount() { return apps.size(); }
-        public Object getItem(int i) { return apps.get(i); }
-        public long getItemId(int i) { return i; }
-        public View getView(int pos, View cv, ViewGroup parent) {
-            LinearLayout cell;
-            if (cv instanceof LinearLayout) cell = (LinearLayout) cv; else {
-                cell = new LinearLayout(MainActivity.this);
-                cell.setOrientation(LinearLayout.VERTICAL);
-                cell.setGravity(Gravity.CENTER);
-                ImageView iv = new ImageView(MainActivity.this);
-                iv.setLayoutParams(new LinearLayout.LayoutParams(dp(54), dp(54)));
-                cell.addView(iv);
-                TextView lab = tv("", 10.5f, PALE, true);
-                lab.setGravity(Gravity.CENTER);
-                lab.setMaxLines(1);
-                lab.setPadding(0, dp(4), 0, 0);
-                cell.addView(lab);
-            }
-            AppEntry e = apps.get(pos);
-            ((ImageView) cell.getChildAt(0)).setImageDrawable(e.icon);
-            ((TextView) cell.getChildAt(1)).setText(e.label);
-            if (pos < 24) {
-                cell.setAlpha(0); cell.setTranslationY(dp(36)); cell.setRotationX(38);
-                cell.setCameraDistance(dp(30) * getResources().getDisplayMetrics().density);
-                cell.animate().alpha(1).translationY(0).rotationX(0)
-                    .setStartDelay(40L * pos).setDuration(380).start();
-            }
-            return cell;
-        }
     }
 
     private AppEntry findApp(String query) {
@@ -524,47 +504,39 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    /** Live search-to-reveal: matching apps appear above the input line. */
-    private void updateResults(String raw) {
-        resultsBox.removeAllViews();
+    /** v0.4 search: matches live inside a floating terminal window titled
+     *  `query: <text>` — no more list above the prompt. The window updates
+     *  per keystroke and seals when the input clears or a command runs. */
+    private void handleSearchText(String raw) {
         String q = raw.trim();
-        if (q.isEmpty() || isCommand(q)) { resultsBox.setVisibility(View.GONE); return; }
-        List<AppEntry> hits = searchApps(q);
-        if (hits.isEmpty()) { resultsBox.setVisibility(View.GONE); return; }
-        int shown = Math.min(hits.size(), 6);
-        for (int i = 0; i < shown; i++) {
-            final AppEntry e = hits.get(i);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackgroundColor(Color.argb(130, 24, 2, 18));
-            row.setPadding(dp(8), dp(5), dp(8), dp(5));
-            ImageView iv = new ImageView(this);
-            iv.setImageDrawable(e.icon);
-            row.addView(iv, new LinearLayout.LayoutParams(dp(30), dp(30)));
-            TextView lab = tv("  " + e.label, 13, PALE, true);
-            row.addView(lab, new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(tv("EXEC ▸", 10, MAGENTA, true));
-            row.setOnClickListener(v -> { termIn.setText(""); launch(e); });
-            resultsBox.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        if (q.isEmpty() || isCommand(q)) { sealSearch(); return; }
+        if (searchWindow == null) {
+            TermWindow w = spawnPopup("search");
+            if (w == null) return;
+            searchWindow = w;
         }
-        if (hits.size() > shown) {
-            TextView more = tv("  … +" + (hits.size() - shown) + " more — keep typing", 10, DIM, true);
-            resultsBox.addView(more);
+        searchWindow.setSearchResults(q, searchApps(q));
+    }
+
+    private void sealSearch() {
+        if (searchWindow != null) {
+            TermWindow w = searchWindow;
+            searchWindow = null;
+            w.close();
         }
-        resultsBox.setVisibility(View.VISIBLE);
     }
 
     private boolean isCommand(String q) {
         String low = q.toLowerCase(Locale.US);
         return low.equals("help") || low.equals("clear") || low.equals("cls") || low.equals("sys")
             || low.equals("neofetch") || low.equals("battery") || low.equals("storage")
-            || low.equals("time") || low.equals("date") || low.equals("about") || low.equals("hud")
+            || low.equals("time") || low.equals("date") || low.equals("about")
             || low.equals("apps") || low.equals("ls") || low.equals("list") || low.equals("hide")
+            || low.equals("wifi") || low.equals("world") || low.startsWith("world ")
             || low.equals("pop") || low.startsWith("pop ");
     }
 
-    private void launch(AppEntry e) {
+    void launch(AppEntry e) {
         try {
             Intent i = new Intent(Intent.ACTION_MAIN);
             i.addCategory(Intent.CATEGORY_LAUNCHER);
@@ -573,6 +545,90 @@ public class MainActivity extends Activity {
             startActivity(i);
             print("exec ▸ " + e.label);
         } catch (Exception ex) { print("ERR: cannot launch " + e.label); }
+    }
+
+    // ---------- wifi tracker (real scans only) ----------
+    boolean wifiPermitted() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    void onWifiWindowOpened(TermWindow w) {
+        if (!wifiWindows.contains(w)) wifiWindows.add(w);
+        if (!wifiPermitted()) {
+            w.setWifiData("DENIED", null, 0);
+            print("wifi: Android gates Wi-Fi scans behind the Location permission — requesting it now.");
+            print("wifi: your location is never read or stored; the permission is just the scan key.");
+            try { requestPermissions(new String[]{ Manifest.permission.ACCESS_FINE_LOCATION }, 42); }
+            catch (Exception ex) { print("wifi: permission request failed — grant it in Settings > Apps > Nexus OS > Permissions."); }
+            return;
+        }
+        ensureScanSetup();
+        startWifiScan();
+        refreshWifiWindow(w);
+    }
+
+    void onWifiWindowClosed(TermWindow w) { wifiWindows.remove(w); }
+
+    private void ensureScanSetup() {
+        if (wifiMgr == null) wifiMgr = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (!scanReceiverRegistered && wifiMgr != null) {
+            try {
+                registerReceiver(scanReceiver, new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION));
+                scanReceiverRegistered = true;
+            } catch (Exception ex) { /* receiver stays unregistered; cached results still work */ }
+        }
+        pullScanResults();
+    }
+
+    private final BroadcastReceiver scanReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            pullScanResults();
+            pushWifiToWindows();
+        }
+    };
+
+    private void pullScanResults() {
+        try {
+            if (wifiMgr != null) {
+                List<ScanResult> r = wifiMgr.getScanResults();
+                if (r != null) { lastScan = r; lastScanMs = System.currentTimeMillis(); }
+            }
+        } catch (SecurityException se) { /* permission revoked mid-flight — windows show DENIED on next refresh */ }
+    }
+
+    private void startWifiScan() {
+        if (wifiMgr == null) return;
+        try { wifiMgr.startScan(); } catch (Exception ex) { /* throttled by Android — cached results stand */ }
+    }
+
+    /** Render one wifi window from the freshest real state we have. */
+    void refreshWifiWindow(TermWindow w) {
+        if (!wifiPermitted()) { w.setWifiData("DENIED", null, 0); return; }
+        if (wifiMgr == null) ensureScanSetup();
+        if (wifiMgr == null) { w.setWifiData("WAITING", null, 0); return; }
+        try { if (!wifiMgr.isWifiEnabled()) { w.setWifiData("OFF", null, 0); return; } }
+        catch (Exception ex) { /* fall through to cached data */ }
+        if (lastScanMs == 0) { w.setWifiData("WAITING", null, 0); startWifiScan(); return; }
+        long age = System.currentTimeMillis() - lastScanMs;
+        if (age > 15000) startWifiScan(); // stale — ask the radio again (throttle may say no; age shown honestly)
+        w.setWifiData("OK", lastScan, age);
+    }
+
+    private void pushWifiToWindows() {
+        for (TermWindow w : new ArrayList<>(wifiWindows)) refreshWifiWindow(w);
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code != 42) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            print("wifi: permission granted — tracker live. Contacts are real scan results only.");
+            ensureScanSetup();
+            startWifiScan();
+        } else {
+            print("wifi: permission denied — tracker stays dark. No fake contacts, ever.");
+        }
+        pushWifiToWindows();
     }
 
     // ---------- real telemetry ----------
@@ -642,16 +698,21 @@ public class MainActivity extends Activity {
         handler.post(() -> termScroll.fullScroll(View.FOCUS_DOWN));
     }
 
+    private void cycleWorld() {
+        worldView.next();
+        print("world ▸ " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
+    }
+
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.3 — HUD TERMINAL SHELL",
-            "boot: grid world .......... OK",
-            "boot: pilot HUD ........... OK",
-            "boot: orientation link .... " + (sensorOk ? "OK" : "NO SENSOR — STATIC HUD"),
+            "NEXUS OS v0.4 — LIVING WORLD TERMINAL",
+            "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them",
+            "boot: depth engine ........ " + (sensorOk ? "OK — tilt the phone, windows drift in 3D" : "NO SENSOR — STATIC DEPTH"),
             "boot: inset shield ........ OK — prompt rides above nav + keyboard",
-            "boot: popup terminals ..... READY ('pop')",
+            "boot: popup terminals ..... READY ('pop' · 'pop eq' · 'pop stats' · 'wifi')",
+            "boot: wifi tracker ........ STANDBY — real contacts only, never faked",
             "boot: app index ........... SEALED",
-            "icons stay hidden. start typing an app name to reveal it.",
+            "icons stay hidden. type an app name — matches open in their own window.",
             "type 'help' for commands. swipe left edge for SYS drawer."
         };
         for (int i = 0; i < lines.length; i++) {
@@ -659,15 +720,13 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> print(line), 280L * (i + 1));
         }
         glitchTitle();
-        // one syslog window drifts in shortly after boot, up in the HUD field
         handler.postDelayed(() -> spawnPopup("syslog"), 2900);
-        // …and the periodic glitch bursts begin
         handler.postDelayed(glitchLoop, 14000 + rng.nextInt(6000));
     }
 
     /** Subtle glitch/flicker on the title while the boot log rolls. */
     private void glitchTitle() {
-        final String clean = "  NEXUS OS // HUD";
+        final String clean = "  NEXUS OS // WORLD";
         final String glyphs = "ネクサスハカー▚▞#%@";
         final Random r = new Random();
         for (int i = 0; i < 14; i++) {
@@ -688,29 +747,50 @@ public class MainActivity extends Activity {
 
     private void runCommand(String raw) {
         String cmd = raw.trim();
-        termIn.setText("");
-        resultsBox.setVisibility(View.GONE);
+        termIn.setText(""); // watcher seals the search window on empty input
         if (cmd.isEmpty()) return;
-        print("nexus@hud:~$ " + cmd);
+        print("nexus@os:~$ " + cmd);
         String low = cmd.toLowerCase(Locale.US);
         if (low.equals("help")) {
-            print("commands: help · open <app> · apps (index) · hide · pop [log|code|apps] · sys · battery · storage · time · hud · clear");
-            print("or just type an app name — matches reveal above the prompt, tap or hit enter.");
+            print("commands: help · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|wifi] · wifi · world [n] · sys · battery · storage · time · clear");
+            print("or just type an app name — matches open in a floating window; tap one to launch.");
         } else if (low.equals("pop") || low.startsWith("pop ")) {
             String arg = low.equals("pop") ? "" : low.substring(4).trim();
             String kind;
             if (arg.equals("code") || arg.equals("review")) kind = "review";
             else if (arg.equals("apps") || arg.equals("index")) kind = "apps";
             else if (arg.equals("log") || arg.equals("sys") || arg.equals("syslog")) kind = "syslog";
+            else if (arg.equals("eq")) kind = "eq";
+            else if (arg.equals("stats") || arg.equals("gauges")) kind = "stats";
+            else if (arg.equals("wifi") || arg.equals("tracker")) kind = "wifi";
             else if (arg.isEmpty()) kind = POP_KINDS[popSpawnCount % POP_KINDS.length];
-            else { print("ERR: pop takes [log|code|apps] — try plain 'pop'"); return; }
+            else { print("ERR: pop takes [log|code|apps|eq|stats|wifi] — try plain 'pop'"); return; }
             spawnPopup(kind);
+        } else if (low.equals("wifi")) {
+            spawnPopup("wifi");
+        } else if (low.equals("world") || low.startsWith("world ")) {
+            String arg = low.length() > 6 ? low.substring(6).trim() : "";
+            if (arg.isEmpty()) {
+                cycleWorld();
+            } else {
+                try {
+                    int n = Integer.parseInt(arg);
+                    if (n >= 1 && n <= worldView.count() && worldView.setIndex(n - 1)) {
+                        print("world ▸ " + worldView.name() + " (" + n + "/" + worldView.count() + ")");
+                    } else print("ERR: world takes 1-" + worldView.count());
+                } catch (NumberFormatException ex) {
+                    print("ERR: world takes a number 1-" + worldView.count() + ", or no argument for next");
+                }
+            }
         } else if (low.equals("apps") || low.equals("ls") || low.equals("list")) {
-            showIndex(true);
-            print("app index open — 'hide' or back seals it.");
+            spawnPopup("index");
+            print("app index open in a window — tap an icon, or ✕ / 'hide' seals it.");
         } else if (low.equals("hide")) {
-            showIndex(false);
-            print("index sealed. terminal mode.");
+            boolean sealed = false;
+            for (TermWindow w : new ArrayList<>(popups)) {
+                if (w.kind().equals("search") || w.kind().equals("index")) { w.close(); sealed = true; }
+            }
+            print(sealed ? "sealed. terminal mode." : "nothing to seal — windows close with ✕ or Back.");
         } else if (low.startsWith("open ")) {
             AppEntry hit = findApp(cmd.substring(5));
             if (hit != null) launch(hit); else print("ERR: no app matches '" + cmd.substring(5) + "'");
@@ -732,13 +812,10 @@ public class MainActivity extends Activity {
             print("ram    : " + fmtBytes(ram[1]) + " free of " + fmtBytes(ram[0]));
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
-            print("shell  : Nexus OS v0.3 · Add Interactive Studio");
-        } else if (low.equals("hud")) {
-            boolean on = hudView.getVisibility() != View.VISIBLE;
-            hudView.setVisibility(on ? View.VISIBLE : View.GONE);
-            print("HUD overlay " + (on ? "ON" : "OFF"));
+            print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
+            print("shell  : Nexus OS v0.4 · Add Interactive Studio");
         } else if (low.equals("about")) {
-            print("Nexus OS — the future of Android UI, by Add Interactive Studio.");
+            print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {
             termOut.setText("");
         } else {
@@ -761,7 +838,6 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (indexOpen) { showIndex(false); return; }
         if (!popups.isEmpty()) { popups.get(popups.size() - 1).close(); return; }
         if (drawerOpen) toggleDrawer(false);
         // a launcher does not exit on Back
@@ -770,7 +846,8 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         loadApps();
-        if (grid != null) ((AppAdapter) grid.getAdapter()).notifyDataSetChanged();
+        baseSet = false; // re-baseline the depth engine to the pose in hand
+        if (worldView != null) worldView.start();
         if (sensorMgr != null) {
             if (rotSensor != null) sensorMgr.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_UI);
             else {
@@ -782,6 +859,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        if (worldView != null) worldView.stop();
         if (sensorMgr != null) sensorMgr.unregisterListener(sensorListener);
+    }
+
+    @Override protected void onDestroy() {
+        if (scanReceiverRegistered) {
+            try { unregisterReceiver(scanReceiver); } catch (Exception ex) { /* already gone */ }
+            scanReceiverRegistered = false;
+        }
+        super.onDestroy();
     }
 }

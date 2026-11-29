@@ -3,6 +3,61 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.4 — The Living World
+
+Jeff's direction after living with v0.3: *"the flight system not needed…
+floating windows in 3d space… more visual with bars and equalizer style
+displays… a wifi scanner like the Aliens movie… icons show up in a terminal
+window when searched… use the images we made with you in them — your 3d
+world, your living inside my phone."* v0.4 is that build.
+
+- **Flight HUD removed** — `HudView` (reticle, pitch ladder, compass strip,
+  artificial horizon) is deleted, along with the `hud` command. The
+  orientation sensor link stays, repurposed as the **depth engine**.
+- **Gizmo's world is the background** — six of the anime-hacker wallpaper
+  scenes (Gizmo blended into each world) are bundled in
+  `res/drawable-nodpi/` (720×1280 re-encodes, ~1.15 MB total): Hacker Den
+  Prime, Verdant Nexus, Abyssal Circuit, Orbital Frontier, Skybound
+  Archive, Dune Circuit. Full-screen with a slow **Ken Burns** pan/zoom and
+  an ~18s **crossfade** cycle, a dark scrim for readability, and the old
+  starfield/grid demoted to a faint hologram layer over the art. `world`
+  jumps to the next backdrop, `world <n>` picks one. Bitmaps decode as
+  RGB_565, two alive at a time, outgoing recycled after each fade.
+- **Windows float in 3D space** — every pop-up window has a depth factor
+  (assigned back-to-front). Real device tilt, measured against the pose in
+  hand at resume and clamped to ±22°, drives per-window `rotationX/Y` with
+  a set camera distance plus depth-scaled drift; the terminal layer moves
+  a touch and the world drifts opposite. Dragging a window raises its
+  elevation and scale slightly — the shadow grows while you carry it.
+- **More visual windows**:
+  - `pop eq` — **ambient-eq**: an 18-bar equalizer visualizer with peak
+    caps. Labelled AMBIENT in-window: its overall energy follows real
+    battery level + RAM pressure sampled live; it is a visualizer, not a
+    meter.
+  - `pop stats` — **sys.gauges**: segmented bar gauges (26 segments) for
+    **real** battery %, RAM used %, and storage used %, refreshed every
+    second.
+  - `wifi` / `pop wifi` — **wifi.tracker**: an Aliens-style motion
+    tracker. Range rings, rotating sweep, and blips for **real**
+    `WifiManager` scan results. Blip distance maps the AP's measured
+    signal level (stronger = closer); blip angle is display placement
+    hashed from the BSSID — a phone radio can't measure bearing, and the
+    window says "bearing n/a". The list under the scope shows SSID, dBm,
+    channel, contact count, and scan age. Needs `ACCESS_FINE_LOCATION`
+    (Android gates scans behind it) — requested at runtime with a plain
+    explanation; without it the window shows an honest **PERMISSION
+    DENIED** state. Wi-Fi off, empty scans, and scan throttling (Android
+    caps `startScan`; cached results are reused and their age shown) are
+    all rendered honestly. **No fake networks, ever.**
+- **Search lives in a window now** — typing a non-command in the terminal
+  opens a floating window titled `query: <text>` holding the matching
+  apps (icon + label), live-updated per keystroke. Tap a row to launch
+  (the window seals); clear the input or run a command and it seals.
+  `apps` opens the same window style as a full icon-grid **app index**.
+- Kept from v0.3: the nav-bar/IME inset shield, pop-up syslog / code-review
+  / app-scan windows, glitch title bursts, blinking block cursor, SYS
+  drawer, and real telemetry everywhere.
+
 ## v0.3 — Popup Terminals & the Great Nav-Bar Fix
 
 - **Nav-bar / keyboard inset fix (the v0.2 portrait bug)** — on Jeff's phone
@@ -78,12 +133,22 @@ export ANDROID_HOME=... JAVA_HOME=...
 ## Roadmap
 
 - ~~v0.2: terminal-first home, search-to-reveal icons, pilot HUD with live
-  compass + artificial horizon, real telemetry~~ — **done**
+  compass + artificial horizon, real telemetry~~ — **done** (HUD retired
+  in v0.4 at Jeff's direction)
 - ~~v0.3: nav-bar/IME inset fix, pop-up terminal windows, glitch bursts,
   blinking block cursor~~ — **done**
+- ~~v0.4: living-world backdrop (Gizmo wallpapers, Ken Burns + crossfade),
+  3D parallax windows, eq + gauge windows, Aliens-style Wi-Fi tracker,
+  search-in-a-window~~ — **done**
 - Still open from the old roadmap: right-side pop-up drawer (widgets / system
   stats), terminal history + autocomplete
-- v0.4: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
-- v0.5: gesture commands, voice command line, widget deck
+- v0.5: theme packs (Nexus Glow, Matrix, Amber Terminal), icon pack support
+- v0.6: gesture commands, voice command line, widget deck
+
+**Not yet device-tested (needs Jeff's phone):** the Wi-Fi permission flow
+and real scan rendering, parallax feel/thresholds, Ken Burns + crossfade
+performance on-device, and search-window behaviour with the keyboard up.
+Everything was verified at build/package level (signature, badging,
+permissions, bundled images).
 
 Part of the Nexus OS family — sibling of the Windows Nexus OS living desktop.
