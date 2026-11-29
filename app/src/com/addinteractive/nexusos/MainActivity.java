@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.hardware.Sensor;
@@ -30,6 +31,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.Button;
@@ -49,11 +51,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 
-/** Nexus OS v0.2 — helicopter-HUD hacker terminal launcher.
+/** Nexus OS v0.3 — helicopter-HUD hacker terminal launcher.
  *  The home screen is a full-screen terminal over an animated grid world with
  *  a pilot HUD (reticle, pitch ladder, compass, artificial horizon — all fed
  *  by the real orientation sensor). App icons stay hidden until you type:
- *  search-to-reveal. The full grid exists only as a temporary `apps` index. */
+ *  search-to-reveal. The full grid exists only as a temporary `apps` index.
+ *  v0.3: the prompt rides window insets so it always sits above the nav bar
+ *  and the keyboard; `pop` spawns draggable pop-up terminal windows (live
+ *  syslog / code review / app-index scan); periodic RGB-split glitch bursts
+ *  and a blinking block cursor keep it cinematic. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -63,16 +69,20 @@ public class MainActivity extends Activity {
     static final int DIM = Color.rgb(110, 160, 175);
 
     private final Handler handler = new Handler();
-    private TextView clockView, dateView, battView, termOut, telemetryView, hudTitle;
+    private final Random rng = new Random();
+    private TextView clockView, dateView, battView, termOut, telemetryView, hudTitle, cursorView;
     private EditText termIn;
     private ScrollView termScroll;
     private GridView grid;
-    private FrameLayout drawer, scrim;
+    private FrameLayout drawer, scrim, popupLayer;
     private LinearLayout resultsBox, indexOverlay;
     private HudView hudView;
     private boolean drawerOpen = false;
     private boolean indexOpen = false;
     private List<AppEntry> apps = new ArrayList<>();
+    private final List<TermWindow> popups = new ArrayList<>();
+    private int popSpawnCount = 0;
+    private static final String[] POP_KINDS = { "syslog", "review", "apps" };
 
     // orientation sensors (real data; degrade gracefully when absent)
     private SensorManager sensorMgr;
@@ -178,6 +188,13 @@ public class MainActivity extends Activity {
         main.setPadding(dp(16), dp(52), dp(16), dp(10));
         root.addView(main, new FrameLayout.LayoutParams(-1, -1));
 
+        // Pop-up terminal windows live in their own layer above main content
+        // (below the index overlay / drawer). Empty areas don't consume
+        // touches, so the terminal underneath stays tappable.
+        popupLayer = new FrameLayout(this);
+        popupLayer.setClickable(false);
+        root.addView(popupLayer, new FrameLayout.LayoutParams(-1, -1));
+
         // HUD bar
         LinearLayout hud = new LinearLayout(this);
         hud.setOrientation(LinearLayout.HORIZONTAL);
@@ -226,6 +243,8 @@ public class MainActivity extends Activity {
         inRow.setOrientation(LinearLayout.HORIZONTAL);
         inRow.setGravity(Gravity.CENTER_VERTICAL);
         inRow.addView(tv("nexus@hud:~$ ", 12, CYAN, true));
+        cursorView = tv("▊", 12, MAGENTA, true);
+        inRow.addView(cursorView);
         termIn = new EditText(this);
         termIn.setTextSize(12); termIn.setTextColor(PALE);
         termIn.setTypeface(Typeface.MONOSPACE);
@@ -286,7 +305,62 @@ public class MainActivity extends Activity {
         });
 
         setContentView(root);
+        applyInsetsHandling(root, main);
+        root.requestApplyInsets();
+        handler.post(blinkCursor);
     }
+
+    /** THE portrait bug fix: targetSdk 36 enforces edge-to-edge, so the
+     *  content draws under the nav bar unless we pad for it. Listen for
+     *  WindowInsets and pad the bottom of the content (and the index
+     *  overlay) by the LARGER of the navigation-bar and IME insets — the
+     *  prompt line then always sits above both the on-screen buttons and
+     *  the keyboard, in portrait and landscape, keyboard open or closed. */
+    private void applyInsetsHandling(View rootView, final LinearLayout content) {
+        final int mainBaseBottom = dp(10);
+        final int indexBaseBottom = dp(12);
+        rootView.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                int navBottom, imeBottom;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Insets nb = insets.getInsets(WindowInsets.Type.navigationBars());
+                    Insets im = insets.getInsets(WindowInsets.Type.ime());
+                    navBottom = nb.bottom; imeBottom = im.bottom;
+                } else {
+                    // pre-API-30 fallback: system window inset covers the nav bar
+                    navBottom = insets.getSystemWindowInsetBottom();
+                    imeBottom = navBottom;
+                }
+                int bottom = Math.max(navBottom, imeBottom);
+                content.setPadding(content.getPaddingLeft(), content.getPaddingTop(),
+                    content.getPaddingRight(), mainBaseBottom + bottom);
+                if (indexOverlay != null) {
+                    indexOverlay.setPadding(indexOverlay.getPaddingLeft(), indexOverlay.getPaddingTop(),
+                        indexOverlay.getPaddingRight(), indexBaseBottom + bottom);
+                }
+                return insets;
+            }
+        });
+    }
+
+    /** Blinking block cursor riding the prompt line. */
+    private final Runnable blinkCursor = new Runnable() {
+        public void run() {
+            if (cursorView != null) cursorView.setAlpha(cursorView.getAlpha() > 0.5f ? 0f : 1f);
+            handler.postDelayed(this, 530);
+        }
+    };
+
+    /** Periodic cinematic glitch burst: glyph-scramble the title and kick an
+     *  RGB-split burst on the HUD, every ~15-25s. Cheap: a handful of
+     *  postDelayed runnables, no per-frame work added. */
+    private final Runnable glitchLoop = new Runnable() {
+        public void run() {
+            glitchTitle();
+            if (hudView != null) hudView.triggerGlitch();
+            handler.postDelayed(this, 15000 + rng.nextInt(10000));
+        }
+    };
 
     private LinearLayout buildIndexOverlay() {
         LinearLayout o = new LinearLayout(this);
@@ -312,6 +386,34 @@ public class MainActivity extends Activity {
         if (show && grid != null) ((AppAdapter) grid.getAdapter()).notifyDataSetChanged();
     }
 
+    // ---------- pop-up terminal windows ----------
+    /** Spawn a floating terminal window (max 3). kind: syslog | review | apps.
+     *  Windows cascade down-right, scale/fade in with a glow border, drag by
+     *  their title bar, and seal with ✕ or Back — they never trap the main
+     *  terminal: the popup layer lets empty-area touches fall through. */
+    private void spawnPopup(String kind) {
+        if (popups.size() >= 3) { print("pop: max 3 windows aloft — seal one with ✕ first"); return; }
+        final TermWindow w = new TermWindow(this, kind, popSpawnCount);
+        int layerW = popupLayer.getWidth(), layerH = popupLayer.getHeight();
+        int winW = dp(300), winH = dp(215);
+        if (layerW > 0) winW = Math.min(winW, Math.max(dp(220), layerW - dp(16)));
+        int left = dp(12) + (popSpawnCount % 3) * dp(26);
+        int top = dp(92) + (popSpawnCount % 3) * dp(36);
+        if (layerW > 0) left = Math.min(left, Math.max(dp(4), layerW - winW - dp(6)));
+        if (layerH > 0) top = Math.min(top, Math.max(dp(64), layerH - winH - dp(140)));
+        popSpawnCount++;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(winW, winH);
+        lp.leftMargin = left; lp.topMargin = top;
+        popupLayer.addView(w, lp);
+        popups.add(w);
+        w.setOnCloseListener(tw -> { popupLayer.removeView(tw); popups.remove(tw); });
+        w.setScaleX(0.85f); w.setScaleY(0.85f); w.setAlpha(0f);
+        w.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        w.start();
+        print("pop ▸ " + w.getTitleText() + " — drag its title bar · ✕ or Back seals it");
+    }
+
     private Button hudButton(String s) {
         Button b = new Button(this);
         b.setText(s); b.setTextSize(11); b.setTextColor(CYAN);
@@ -329,7 +431,7 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.2", 11, DIM, true));
+        col.addView(tv("╚ system drawers v0.3", 11, DIM, true));
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); showIndex(true); });
         addDrawerItem(col, "▸ TERMINAL", v -> { toggleDrawer(false); termIn.requestFocus(); });
         addDrawerItem(col, "▸ ANDROID SETTINGS", v -> startActivity(new Intent(Settings.ACTION_SETTINGS)));
@@ -458,7 +560,8 @@ public class MainActivity extends Activity {
         return low.equals("help") || low.equals("clear") || low.equals("cls") || low.equals("sys")
             || low.equals("neofetch") || low.equals("battery") || low.equals("storage")
             || low.equals("time") || low.equals("date") || low.equals("about") || low.equals("hud")
-            || low.equals("apps") || low.equals("ls") || low.equals("list") || low.equals("hide");
+            || low.equals("apps") || low.equals("ls") || low.equals("list") || low.equals("hide")
+            || low.equals("pop") || low.startsWith("pop ");
     }
 
     private void launch(AppEntry e) {
@@ -473,14 +576,37 @@ public class MainActivity extends Activity {
     }
 
     // ---------- real telemetry ----------
-    private long[] storageBytes() {
+    int batteryPct() {
+        try {
+            Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bi == null) return -1;
+            int level = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            return scale > 0 ? (level * 100 / scale) : -1;
+        } catch (Exception ex) { return -1; }
+    }
+
+    String batteryTempStr() {
+        try {
+            Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bi == null) return "?";
+            int t = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+            return t >= 0 ? String.format(Locale.US, "%.1f°C", t / 10.0) : "?";
+        } catch (Exception ex) { return "?"; }
+    }
+
+    float headingDeg() { return smHeading; }
+    int appCount() { return apps.size(); }
+    List<AppEntry> appList() { return apps; }
+
+    long[] storageBytes() {
         try {
             StatFs sf = new StatFs(Environment.getDataDirectory().getPath());
             return new long[]{ sf.getTotalBytes(), sf.getAvailableBytes() };
         } catch (Exception ex) { return new long[]{ -1, -1 }; }
     }
 
-    private long[] ramBytes() {
+    long[] ramBytes() {
         try {
             ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
             ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
@@ -489,14 +615,14 @@ public class MainActivity extends Activity {
         } catch (Exception ex) { return new long[]{ -1, -1 }; }
     }
 
-    private String fmtBytes(long b) {
+    String fmtBytes(long b) {
         if (b < 0) return "?";
         double gb = b / 1073741824.0;
         if (gb >= 1) return String.format(Locale.US, "%.1fG", gb);
         return String.format(Locale.US, "%.0fM", b / 1048576.0);
     }
 
-    private String uptimeStr() {
+    String uptimeStr() {
         long ms = SystemClock.elapsedRealtime();
         long d = ms / 86400000, h = (ms / 3600000) % 24, m = (ms / 60000) % 60;
         return d > 0 ? d + "d " + h + "h " + m + "m" : h + "h " + m + "m";
@@ -518,10 +644,12 @@ public class MainActivity extends Activity {
 
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.2 — HUD TERMINAL SHELL",
+            "NEXUS OS v0.3 — HUD TERMINAL SHELL",
             "boot: grid world .......... OK",
             "boot: pilot HUD ........... OK",
             "boot: orientation link .... " + (sensorOk ? "OK" : "NO SENSOR — STATIC HUD"),
+            "boot: inset shield ........ OK — prompt rides above nav + keyboard",
+            "boot: popup terminals ..... READY ('pop')",
             "boot: app index ........... SEALED",
             "icons stay hidden. start typing an app name to reveal it.",
             "type 'help' for commands. swipe left edge for SYS drawer."
@@ -531,6 +659,10 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> print(line), 280L * (i + 1));
         }
         glitchTitle();
+        // one syslog window drifts in shortly after boot, up in the HUD field
+        handler.postDelayed(() -> spawnPopup("syslog"), 2900);
+        // …and the periodic glitch bursts begin
+        handler.postDelayed(glitchLoop, 14000 + rng.nextInt(6000));
     }
 
     /** Subtle glitch/flicker on the title while the boot log rolls. */
@@ -562,8 +694,17 @@ public class MainActivity extends Activity {
         print("nexus@hud:~$ " + cmd);
         String low = cmd.toLowerCase(Locale.US);
         if (low.equals("help")) {
-            print("commands: help · open <app> · apps (index) · hide · sys · battery · storage · time · hud · clear");
+            print("commands: help · open <app> · apps (index) · hide · pop [log|code|apps] · sys · battery · storage · time · hud · clear");
             print("or just type an app name — matches reveal above the prompt, tap or hit enter.");
+        } else if (low.equals("pop") || low.startsWith("pop ")) {
+            String arg = low.equals("pop") ? "" : low.substring(4).trim();
+            String kind;
+            if (arg.equals("code") || arg.equals("review")) kind = "review";
+            else if (arg.equals("apps") || arg.equals("index")) kind = "apps";
+            else if (arg.equals("log") || arg.equals("sys") || arg.equals("syslog")) kind = "syslog";
+            else if (arg.isEmpty()) kind = POP_KINDS[popSpawnCount % POP_KINDS.length];
+            else { print("ERR: pop takes [log|code|apps] — try plain 'pop'"); return; }
+            spawnPopup(kind);
         } else if (low.equals("apps") || low.equals("ls") || low.equals("list")) {
             showIndex(true);
             print("app index open — 'hide' or back seals it.");
@@ -591,7 +732,7 @@ public class MainActivity extends Activity {
             print("ram    : " + fmtBytes(ram[1]) + " free of " + fmtBytes(ram[0]));
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
-            print("shell  : Nexus OS v0.2 · Add Interactive Studio");
+            print("shell  : Nexus OS v0.3 · Add Interactive Studio");
         } else if (low.equals("hud")) {
             boolean on = hudView.getVisibility() != View.VISIBLE;
             hudView.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -614,19 +755,14 @@ public class MainActivity extends Activity {
     private void tickClock() {
         clockView.setText(new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()));
         dateView.setText(new SimpleDateFormat("EEEE · MMMM d, yyyy", Locale.US).format(new Date()).toUpperCase(Locale.US));
-        try {
-            Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            int level = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-            int scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-            int pct = scale > 0 ? (level * 100 / scale) : -1;
-            battView.setText("BAT " + pct + "%");
-        } catch (Exception ignored) { }
+        battView.setText("BAT " + batteryPct() + "%");
         telemetryView.setText(telemetryLine());
         handler.postDelayed(tick, 1000);
     }
 
     @Override public void onBackPressed() {
         if (indexOpen) { showIndex(false); return; }
+        if (!popups.isEmpty()) { popups.get(popups.size() - 1).close(); return; }
         if (drawerOpen) toggleDrawer(false);
         // a launcher does not exit on Back
     }

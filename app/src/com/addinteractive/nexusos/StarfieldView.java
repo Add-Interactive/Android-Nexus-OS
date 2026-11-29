@@ -13,6 +13,7 @@ public class StarfieldView extends View {
     private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint starPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint scanPaint = new Paint();
     private final float[] sx, sy, ss;
     private final int N = 90;
     private float phase = 0f;
@@ -27,6 +28,7 @@ public class StarfieldView extends View {
         gridPaint.setStrokeWidth(1.5f);
         starPaint.setColor(Color.argb(200, 180, 255, 240));
         glowPaint.setColor(Color.argb(26, 57, 255, 136));
+        scanPaint.setColor(Color.argb(18, 0, 229, 255));
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -54,9 +56,7 @@ public class StarfieldView extends View {
         gridPaint.setAlpha(70);
         // scanline sweep
         float scanY = ((phase * 0.13f) % 1f) * h;
-        Paint scan = new Paint();
-        scan.setColor(Color.argb(18, 0, 229, 255));
-        canvas.drawRect(0, scanY, w, scanY + h * 0.08f, scan);
+        canvas.drawRect(0, scanY, w, scanY + h * 0.08f, scanPaint);
 
         long now = System.currentTimeMillis();
         if (last == 0) last = now;

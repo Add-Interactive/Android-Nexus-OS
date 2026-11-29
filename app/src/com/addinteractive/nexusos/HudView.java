@@ -26,6 +26,7 @@ public class HudView extends View {
     private float heading = -1f;   // degrees 0-359, -1 = no sensor data
     private float pitch = 0f;      // degrees
     private float roll = 0f;       // degrees
+    private long glitchUntil = 0;  // RGB-split glitch burst deadline (cinematic effect)
 
     public HudView(Context c) {
         super(c);
@@ -43,6 +44,9 @@ public class HudView extends View {
         heading = headingDeg; pitch = pitchDeg; roll = rollDeg;
     }
 
+    /** Kick off a brief RGB-split glitch burst (~280ms) over the reticle. */
+    public void triggerGlitch() { glitchUntil = System.currentTimeMillis() + 280; }
+
     private float dp(float v) { return v * getResources().getDisplayMetrics().density; }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -55,6 +59,7 @@ public class HudView extends View {
         drawReticle(canvas, cx, cy);
         drawBrackets(canvas, w, h);
         drawKatakana(canvas, w, h);
+        if (System.currentTimeMillis() < glitchUntil) drawGlitchSplit(canvas, cx, cy);
 
         postInvalidateDelayed(33);
     }
@@ -175,6 +180,23 @@ public class HudView extends View {
         c.drawCircle(cx, cy, dp(2.5f), accent);
         accent.setStyle(Paint.Style.STROKE);
         line.setAlpha(255);
+    }
+
+    /** RGB-split echo of the reticle, drawn only during a glitch burst. */
+    private void drawGlitchSplit(Canvas c, float cx, float cy) {
+        float r = dp(46), off = dp(3.5f);
+        accent.setStyle(Paint.Style.STROKE);
+        accent.setStrokeWidth(dp(1.5f));
+        accent.setAlpha(170);
+        c.drawCircle(cx - off, cy, r, accent);
+        c.drawLine(cx - off, cy - dp(10), cx - off, cy + dp(10), accent);
+        line.setAlpha(170);
+        c.drawCircle(cx + off, cy, r, line);
+        c.drawLine(cx + off, cy - dp(10), cx + off, cy + dp(10), line);
+        // a torn horizontal slice through the middle
+        accent.setAlpha(120);
+        c.drawLine(cx - r - dp(16), cy + dp(7), cx + r + dp(16), cy + dp(7), accent);
+        line.setAlpha(255); accent.setAlpha(255);
     }
 
     /** Corner frame brackets. */
