@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -79,7 +80,10 @@ import java.util.Random;
  *  as a stacked bar + this launcher's own footprint + an honest Usage
  *  Access path for recent-app activity), and a BATTERY window (animated
  *  ring gauge + real charge-history graph + full cell readouts). Window
- *  cap rises to 4 so the constellation plus one user window can coexist. */
+ *  cap rises to 4 so the constellation plus one user window can coexist.
+ *  v0.6.1: rotation no longer reloads the deck — the manifest declares
+ *  configChanges and onConfigurationChanged re-clamps windows, re-runs
+ *  the inset shield and re-baselines tilt instead of recreating. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -94,6 +98,7 @@ public class MainActivity extends Activity {
     private EditText termIn;
     private ScrollView termScroll;
     private FrameLayout drawer, scrim, popupLayer;
+    private View rootView;
     private LinearLayout mainContent;
     private WorldView worldView;
     private HoloCoreView holoCore;
@@ -235,6 +240,7 @@ public class MainActivity extends Activity {
     // ---------- UI ----------
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
         // deepest layer: Gizmo's living world (wallpaper scenes, Ken Burns)
         worldView = new WorldView(this);
         root.addView(worldView, new FrameLayout.LayoutParams(-1, -1));
@@ -497,7 +503,7 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.6", 11, DIM, true));
+        col.addView(tv("╚ system drawers v0.6.1", 11, DIM, true));
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
         addDrawerItem(col, "▸ WIFI TRACKER", v -> { toggleDrawer(false); spawnPopup("wifi"); });
         addDrawerItem(col, "▸ MEMORY", v -> { toggleDrawer(false); spawnPopup("mem"); });
@@ -1078,7 +1084,7 @@ public class MainActivity extends Activity {
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
             print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
-            print("shell  : Nexus OS v0.6 HOLO DECK · Add Interactive Studio");
+            print("shell  : Nexus OS v0.6.1 HOLO DECK · Add Interactive Studio");
         } else if (low.equals("about")) {
             print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {
@@ -1100,6 +1106,27 @@ public class MainActivity extends Activity {
         battView.setText("BAT " + batteryPct() + "%");
         telemetryView.setText(telemetryLine());
         handler.postDelayed(tick, 1000);
+    }
+
+    /** v0.6.1: rotation/resize no longer destroys the activity (manifest
+     *  configChanges), so terminal scrollback, window positions, tracker
+     *  state and battery history all survive a flip. What remains is to
+     *  adapt to the new geometry: re-run the inset shield (the nav bar
+     *  moves to a different edge), re-baseline the depth engine to the
+     *  new pose, and — once the layer has its new size — pull any window
+     *  the rotation stranded off-screen back inside. The GL core
+     *  re-projects itself in its renderer's onSurfaceChanged and the
+     *  orbit ring reads its center from live view size in onLayout, so
+     *  both re-center on their own. */
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        baseSet = false;
+        if (rootView != null) rootView.requestApplyInsets();
+        if (popupLayer != null) popupLayer.post(new Runnable() {
+            public void run() {
+                for (TermWindow w : popups) w.clampToParent();
+            }
+        });
     }
 
     @Override public void onBackPressed() {

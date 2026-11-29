@@ -392,6 +392,25 @@ public class TermWindow extends LinearLayout {
     public String kind() { return kind; }
     public void setOnCloseListener(OnCloseListener l) { closeListener = l; }
 
+    /** v0.6.1: pull this window fully back inside its parent after a
+     *  rotation/resize — the activity is no longer recreated, so margins
+     *  set in portrait could strand a window off-screen in landscape.
+     *  Same clamp math as the title-bar drag, applied to current margins. */
+    public void clampToParent() {
+        if (!(getLayoutParams() instanceof FrameLayout.LayoutParams)) return;
+        View parent = (View) getParent();
+        if (parent == null) return;
+        int pw = parent.getWidth(), ph = parent.getHeight();
+        if (pw <= 0 || ph <= 0 || getWidth() <= 0 || getHeight() <= 0) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) getLayoutParams();
+        int nl = Math.max(0, Math.min(lp.leftMargin, Math.max(0, pw - getWidth())));
+        int nt = Math.max(0, Math.min(lp.topMargin, Math.max(0, ph - getHeight())));
+        if (nl != lp.leftMargin || nt != lp.topMargin) {
+            lp.leftMargin = nl; lp.topMargin = nt;
+            setLayoutParams(lp);
+        }
+    }
+
     /** Depth factor for the parallax engine: 0.5 (far) .. 1.0 (front). */
     public void setDepth(float d) { depth = d; }
     public float depth() { return depth; }

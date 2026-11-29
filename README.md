@@ -3,6 +3,20 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.6.1 — rotation fix
+
+Jeff: *"When I rotate the phone from portrait to landscape the app
+reloads — can we have it not?"* Fixed: the activity now declares
+`android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"`,
+so rotation and resize no longer destroy and recreate it — terminal
+scrollback, open windows and their positions, Wi-Fi tracker state, and
+the battery history graph all survive a flip. `onConfigurationChanged`
+re-runs the inset shield for the nav bar's new edge, re-baselines the
+tilt engine, and re-clamps any window the new geometry stranded
+off-screen back into view. The GL core re-projects itself on surface
+change and the orbit ring re-centers from live view size, as before.
+No feature or visual changes.
+
 ## v0.6 — EVERYTHING VISUAL
 
 Jeff's rule after living with v0.5: *"the syslog that opens needs to be
