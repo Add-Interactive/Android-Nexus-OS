@@ -147,7 +147,14 @@ import java.util.Random;
  *  accelerometer is the desk's gravity. Upright, cards fall to the
  *  bottom; tilt, they slide to the low side; flick, they slosh like
  *  water (inertia impulse + water drag + per-card mass). 'gravity'
- *  toggles it (default on, persisted); sensor runs only on-deck. */
+ *  toggles it (default on, persisted); sensor runs only on-deck.
+ *  v0.11 CAMERA + WALL PICTURES (Jeff, BumpTop): two-finger drag
+ *  orbits the Bump Desk camera (yaw = vanishing point + depth
+ *  parallax, pitch = horizon; double-tap empty desk resets; angle
+ *  persists), and 'picture' hangs picker photos framed on the back
+ *  wall via persistable URI grants (REQ_WALLPIC + onActivityResult
+ *  below; URIs in the shared 'bumpdesk' prefs), 'picture clear'
+ *  takes them down. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -196,6 +203,7 @@ public class MainActivity extends Activity {
     private ConstellationView constellationView;
     private GridDeckView gridDeckView;
     private BumpDeckView bumpView;
+    private static final int REQ_WALLPIC = 77;
     private boolean drawerOpen = false;
     // ---- v0.7.1 GHOST LENS full-screen chrome ----
     private LinearLayout hudBar;        // the top bar (hidden in GHOST)
@@ -1871,6 +1879,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_WALLPIC && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            android.net.Uri uri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ex) { /* some providers don't persist; the picture still hangs this session */ }
+            SharedPreferences sp = getSharedPreferences("bumpdesk", Context.MODE_PRIVATE);
+            java.util.Set<String> set = new java.util.HashSet<>(sp.getStringSet("wallpics", new java.util.HashSet<>()));
+            set.add(uri.toString());
+            sp.edit().putStringSet("wallpics", set).apply();
+            if (bumpView != null) bumpView.reloadWallPics();
+            print("bump desk ▸ picture hung on the wall (" + set.size() + " up there now)");
+        }
+    }
+
     private void runCommand(String raw) {
         String cmd = raw.trim();
         termIn.setText(""); // watcher seals the search window on empty input
@@ -1883,6 +1907,7 @@ public class MainActivity extends Activity {
             print("modes: 1 HOLO DECK · 2 GHOST LENS (camera sphere) · 3 CAROUSEL · 4 CONSTELLATION · 5 GRID DECK · 6 CONSOLE · 7 BUMP DESK (physics desk) — 'mode' opens the menu; the choice persists.");
             print("bump desk: full-screen desktop, icons + input only — 'tidy' grids the cards, 'piles' stacks them, 'toss' scatters them; drag to throw, tap to launch.");
             print("bump desk obeys the phone: 'gravity' toggles tilt physics — hold it upright and cards fall to the bottom, tilt to slide them, flick to slosh them like water. drag a card onto the back wall to pin it; drag empty desk to lasso a group.");
+            print("bump desk camera + wall: two fingers drag to orbit the camera (double-tap empty desk to reset it); 'picture' hangs a photo framed on the back wall, 'picture clear' takes them down.");
             print("or just type an app name — matches open in a floating window (and orbit the core on the Holo Deck); tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
         } else if (low.equals("mode") || low.startsWith("mode ")) {
@@ -1902,6 +1927,21 @@ public class MainActivity extends Activity {
                 print(bumpView.toggleGravity()
                     ? "bump desk ▸ GRAVITY ON — tilt the phone and the cards fall that way; flick it and they slosh like water"
                     : "bump desk ▸ gravity off — cards stay where you put them");
+            }
+        } else if (low.equals("picture") || low.equals("wallpic") || low.equals("picture clear") || low.equals("wallpic clear")) {
+            if (low.endsWith("clear")) {
+                getSharedPreferences("bumpdesk", Context.MODE_PRIVATE).edit().remove("wallpics").apply();
+                if (bumpView != null) bumpView.reloadWallPics();
+                print("bump desk ▸ wall pictures taken down");
+            } else if (mode != MODE_BUMP) {
+                print("pictures hang on the BUMP DESK wall — 'mode bump' first, then 'picture'.");
+            } else {
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("image/*");
+                pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                startActivityForResult(pick, REQ_WALLPIC);
+                print("pick a photo — it hangs framed on the Bump Desk back wall. 'picture' adds more (up to 6 up there); 'picture clear' takes them down.");
             }
         } else if (low.equals("tray")) {
             if (trayOpen) closeTray(); else openTray();

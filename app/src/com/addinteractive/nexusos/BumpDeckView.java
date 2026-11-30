@@ -1,6 +1,10 @@
 package com.addinteractive.nexusos;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import java.io.InputStream;
 import android.content.SharedPreferences;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -48,7 +52,16 @@ import java.util.Random;
  *  (0.93) and a terminal-velocity cap so it reads as liquid, not
  *  freefall. Per-card mass variance keeps it organic. Gravity is a
  *  persistent toggle ('gravity' command, default ON); the sensor
- *  only runs while this deck is on screen. Pinned cards never fall. */
+ *  only runs while this deck is on screen. Pinned cards never fall.
+ *
+ *  v0.11 CAMERA + WALL PICTURES (Jeff, BumpTop again): two fingers
+ *  drag to orbit the camera — yaw swings the floor's vanishing point
+ *  and parallaxes the cards by depth, pitch raises/lowers the
+ *  horizon; double-tap empty desk sends the camera home; the angle
+ *  persists. And the back wall takes pictures now: 'picture' in the
+ *  terminal opens the system picker, chosen photos hang framed on
+ *  the wall (persistable URI grants, up to 6, downsampled decode),
+ *  'picture clear' takes them down. */
 public class BumpDeckView extends View implements SensorEventListener {
     private final MainActivity host;
     private final List<Tile> tiles = new ArrayList<>();
@@ -80,6 +93,14 @@ public class BumpDeckView extends View implements SensorEventListener {
     private float gravX, gravY;           // screen-space gravity accel, px/frame^2
     private float sloshX, sloshY;         // flick impulse, decays like a wave
 
+    // ---- camera + wall pictures (v0.11) ----
+    private float camYaw = 0, camPitch = 0;   // two-finger orbit, -1..1
+    private boolean camMode = false;
+    private float camLastX, camLastY;
+    private long lastEmptyTapT = 0;
+    private final java.util.List<Bitmap> wallBmps = new java.util.ArrayList<>();
+    private boolean wallLoading = false, wallLoaded = false;
+
     static class Tile {
         MainActivity.AppEntry app;
         String key;                 // package name — persistence key
@@ -101,6 +122,86 @@ public class BumpDeckView extends View implements SensorEventListener {
         sensorMgr = (SensorManager) host.getSystemService(Context.SENSOR_SERVICE);
         if (sensorMgr != null) accel = sensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         gravEnabled = prefs().getBoolean("__gravity", true);
+        camYaw = prefs().getFloat("__camYaw", 0);
+        camPitch = prefs().getFloat("__camPitch", 0);
+    }
+
+    private void saveCam() {
+        prefs().edit().putFloat("__camYaw", camYaw).putFloat("__camPitch", camPitch).apply();
+    }
+
+    /** (Re)load the framed photos hanging on the back wall. URIs live
+     *  in prefs ("wallpics", written by the host's picture picker with
+     *  a persistable grant); decode is downsampled and off-thread. */
+    void reloadWallPics() {
+        synchronized (wallBmps) {
+            for (Bitmap b : wallBmps) b.recycle();
+            wallBmps.clear();
+        }
+        wallLoaded = false;
+        loadWallPics();
+        invalidate();
+    }
+
+    private void loadWallPics() {
+        if (wallLoading || wallLoaded) return;
+        java.util.Set<String> uris = prefs().getStringSet("wallpics", null);
+        if (uris == null || uris.isEmpty()) { wallLoaded = true; return; }
+        wallLoading = true;
+        final java.util.List<String> list = new java.util.ArrayList<>(uris);
+        new Thread(() -> {
+            for (String u : list) {
+                try {
+                    Uri uri = Uri.parse(u);
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    InputStream in = host.getContentResolver().openInputStream(uri);
+                    if (in == null) continue;
+                    BitmapFactory.decodeStream(in, null, bounds);
+                    in.close();
+                    int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+                    int sample = 1;
+                    while (maxDim / sample > 640) sample *= 2;
+                    BitmapFactory.Options opt = new BitmapFactory.Options();
+                    opt.inSampleSize = sample;
+                    in = host.getContentResolver().openInputStream(uri);
+                    if (in == null) continue;
+                    Bitmap bmp = BitmapFactory.decodeStream(in, null, opt);
+                    in.close();
+                    if (bmp != null) synchronized (wallBmps) { if (wallBmps.size() < 6) wallBmps.add(bmp); }
+                } catch (Exception ex) { /* a dead grant just means one empty frame less */ }
+            }
+            wallLoading = false;
+            wallLoaded = true;
+            postInvalidate();
+        }).start();
+    }
+
+    private void drawWallPics(Canvas c, int w, float hz) {
+        if (!wallLoaded && !wallLoading) loadWallPics();
+        java.util.List<Bitmap> pics;
+        synchronized (wallBmps) { pics = new java.util.ArrayList<>(wallBmps); }
+        if (pics.isEmpty()) return;
+        int n = pics.size();
+        int cols = n <= 3 ? n : 3;
+        int rows = (n + cols - 1) / cols;
+        float shift = camYaw * dp(5);
+        for (int i = 0; i < n; i++) {
+            Bitmap b = pics.get(i);
+            int col = i % cols, row = i / cols;
+            float cellW = w / (float) cols;
+            float cxp = cellW * (col + 0.5f) + shift;
+            float cyp = rows == 1 ? hz * 0.52f : hz * (row == 0 ? 0.27f : 0.75f);
+            float fw = Math.min(cellW * 0.70f, dp(160));
+            float fh = fw * b.getHeight() / (float) b.getWidth();
+            float maxH = hz * (rows == 1 ? 0.66f : 0.40f);
+            if (fh > maxH) { fw *= maxH / fh; fh = maxH; }
+            RectF frame = new RectF(cxp - fw / 2f - dp(5), cyp - fh / 2f - dp(5), cxp + fw / 2f + dp(5), cyp + fh / 2f + dp(5));
+            cardP.setColor(Color.argb(235, 6, 10, 12));
+            c.drawRect(frame, cardP);
+            edgeP.setAlpha(190); c.drawRect(frame, edgeP); edgeP.setAlpha(150);
+            c.drawBitmap(b, null, new RectF(cxp - fw / 2f, cyp - fh / 2f, cxp + fw / 2f, cyp + fh / 2f), null);
+        }
     }
 
     private void sensorOn() {
@@ -369,7 +470,7 @@ public class BumpDeckView extends View implements SensorEventListener {
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
         if (w == 0) return;
-        horizon = h * 0.30f;
+        horizon = Math.max(h * 0.14f, Math.min(h * 0.50f, h * (0.30f - camPitch * 0.12f)));
         float hz = horizon;
         if (!seeded && active) seed();
         boolean moving = step();
@@ -383,8 +484,9 @@ public class BumpDeckView extends View implements SensorEventListener {
         // desk floor
         floorP.setColor(Color.rgb(2, 10, 14));
         c.drawRect(0, hz, w, h, floorP);
+        drawWallPics(c, w, hz);
         lineP.setAlpha(46);
-        float cx = w / 2f;
+        float cx = w / 2f + camYaw * w * 0.22f;
         for (int i = -7; i <= 7; i++) c.drawLine(cx + i * w * 0.035f, hz, cx + i * w * 0.20f, h, lineP);
         for (int i = 1; i < 6; i++) {
             float t = (float) Math.pow(i / 6f, 2.0);
@@ -417,7 +519,7 @@ public class BumpDeckView extends View implements SensorEventListener {
         float s = depthScale * (t == held ? 1.22f : 1f);
         float w2 = cw * s, h2 = ch * s;
         c.save();
-        c.translate(t.x, t.y);
+        c.translate(t.x + (t.pinned ? camYaw * dp(5) : camYaw * dp(30) * (depthScale - 0.6f)), t.y);
         c.rotate(t.pinned ? 0 : t.ang);
         if (!t.pinned) {
             shadowP.setAlpha(t == held ? 70 : 115);
@@ -459,6 +561,35 @@ public class BumpDeckView extends View implements SensorEventListener {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
+        int act = e.getActionMasked();
+        if (act == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 2) {
+            // two fingers down: the camera takes over (BumpTop orbit)
+            camMode = true;
+            if (held != null) { held.vx = held.vy = 0; held = null; groupDrag = false; }
+            selecting = false;
+            camLastX = (e.getX(0) + e.getX(1)) / 2f;
+            camLastY = (e.getY(0) + e.getY(1)) / 2f;
+            invalidate();
+            return true;
+        }
+        if (act == MotionEvent.ACTION_POINTER_UP && camMode) {
+            camMode = false;
+            saveCam();
+            invalidate();
+            return true;
+        }
+        if (camMode) {
+            if (act == MotionEvent.ACTION_MOVE && e.getPointerCount() >= 2) {
+                float ax2 = (e.getX(0) + e.getX(1)) / 2f;
+                float ay2 = (e.getY(0) + e.getY(1)) / 2f;
+                camYaw = Math.max(-1f, Math.min(1f, camYaw + (ax2 - camLastX) / Math.max(1, getWidth()) * 2.2f));
+                camPitch = Math.max(-1f, Math.min(1f, camPitch + (ay2 - camLastY) / Math.max(1, getHeight()) * 2.2f));
+                camLastX = ax2; camLastY = ay2;
+                invalidate();
+            }
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) { camMode = false; saveCam(); }
+            return true;
+        }
         float x = e.getX(), y = e.getY();
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
@@ -523,6 +654,11 @@ public class BumpDeckView extends View implements SensorEventListener {
                         }
                     } else {
                         clearSelection(); // a tap on empty desk clears
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmptyTapT < 350 && (camYaw != 0 || camPitch != 0)) {
+                            camYaw = 0; camPitch = 0; saveCam(); // double-tap: camera home
+                        }
+                        lastEmptyTapT = now;
                     }
                     invalidate();
                     return true;

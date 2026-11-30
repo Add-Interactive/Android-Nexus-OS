@@ -3,6 +3,20 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.11 — CAMERA + WALL PICTURES
+
+More BumpTop, per Jeff: orbit the camera, and put pictures on the
+walls.
+
+- **Camera orbit** — two-finger drag rotates the view: yaw swings
+  the floor's vanishing point and parallaxes the cards by depth,
+  pitch raises/lowers the horizon. Double-tap empty desk sends the
+  camera home; your angle persists between sessions
+- **Wall pictures** — type `picture` and pick a photo: it hangs
+  framed on the back wall (up to 6, laid out in a gallery row/grid,
+  downsampled on a background thread). Grants are persistable, so
+  they survive restarts. `picture clear` takes them all down
+
 ## v0.10 — GRAVITY / WATER
 
 Jeff: *"Icons should be affected by phone movement — hold the phone
