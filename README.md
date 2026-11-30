@@ -3,6 +3,24 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.10 — GRAVITY / WATER
+
+Jeff: *"Icons should be affected by phone movement — hold the phone
+up and they all fall to the bottom; flick down and they move across
+the screen like they're in water, based on orientation and speed."*
+
+- The **accelerometer is the desk's gravity** (default ON, toggle
+  with the `gravity` command; the choice persists)
+- Upright phone → cards fall and pile at the bottom; tilt → they
+  slide to the low side; lay it flat → they drift to a stop
+- **Flick slosh** — the phone's own linear movement kicks the cards
+  with inertia so they lag and wash back, with water drag (0.93), a
+  terminal-velocity cap and per-card mass variance: liquid, not
+  freefall
+- Rest detection means a settled pile still sleeps (and saves its
+  layout); pinned wall cards never fall; the sensor only runs while
+  Bump Desk is on screen
+
 ## v0.9 — BUMP DESK II
 
 Jeff: *"Continue with the BumpTop mode — this needs work."* The desk

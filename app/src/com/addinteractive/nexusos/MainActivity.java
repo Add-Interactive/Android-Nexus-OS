@@ -142,7 +142,12 @@ import java.util.Random;
  *  drag a card onto the back wall to PIN it (drag back down to
  *  free), LASSO empty desk to select a group and drag/throw it
  *  together, and the physics/redraw loop sleeps when the desk is
- *  still instead of burning frames. */
+ *  still instead of burning frames.
+ *  v0.10 GRAVITY / WATER (Jeff): Bump Desk obeys the phone — the
+ *  accelerometer is the desk's gravity. Upright, cards fall to the
+ *  bottom; tilt, they slide to the low side; flick, they slosh like
+ *  water (inertia impulse + water drag + per-card mass). 'gravity'
+ *  toggles it (default on, persisted); sensor runs only on-deck. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -1877,6 +1882,7 @@ public class MainActivity extends Activity {
             print("tray: the little icons at the top-right are a menu — tap them (or type 'tray') for gauges, torch, brightness and quick actions.");
             print("modes: 1 HOLO DECK · 2 GHOST LENS (camera sphere) · 3 CAROUSEL · 4 CONSTELLATION · 5 GRID DECK · 6 CONSOLE · 7 BUMP DESK (physics desk) — 'mode' opens the menu; the choice persists.");
             print("bump desk: full-screen desktop, icons + input only — 'tidy' grids the cards, 'piles' stacks them, 'toss' scatters them; drag to throw, tap to launch.");
+            print("bump desk obeys the phone: 'gravity' toggles tilt physics — hold it upright and cards fall to the bottom, tilt to slide them, flick to slosh them like water. drag a card onto the back wall to pin it; drag empty desk to lasso a group.");
             print("or just type an app name — matches open in a floating window (and orbit the core on the Holo Deck); tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
         } else if (low.equals("mode") || low.startsWith("mode ")) {
@@ -1887,6 +1893,16 @@ public class MainActivity extends Activity {
             } else if (low.equals("tidy")) { bumpView.tidy(); print("bump desk ▸ tidied into a grid"); }
             else if (low.equals("toss") || low.equals("scatter")) { bumpView.toss(); print("bump desk ▸ tossed — cards everywhere"); }
             else { bumpView.piles(); print("bump desk ▸ dealt into piles — tap a top card to launch, drag one out to free it"); }
+        } else if (low.equals("gravity") || low.equals("tilt")) {
+            if (bumpView == null || !bumpView.hasAccel()) {
+                print("no accelerometer found on this device — gravity unavailable.");
+            } else if (mode != MODE_BUMP) {
+                print("gravity lives on the BUMP DESK — 'mode bump' first, then 'gravity' toggles it.");
+            } else {
+                print(bumpView.toggleGravity()
+                    ? "bump desk ▸ GRAVITY ON — tilt the phone and the cards fall that way; flick it and they slosh like water"
+                    : "bump desk ▸ gravity off — cards stay where you put them");
+            }
         } else if (low.equals("tray")) {
             if (trayOpen) closeTray(); else openTray();
         } else if (low.equals("core")) {

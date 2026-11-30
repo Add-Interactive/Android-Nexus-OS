@@ -1,6 +1,12 @@
 package com.addinteractive.nexusos;
 
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.view.Surface;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -33,8 +39,17 @@ import java.util.Random;
  *    still; a touch wakes them. No constant frame burn.
  *  tidy / piles / toss are terminal commands (host calls in). A clean
  *  tap launches; a drag never does. Hand-rolled physics throughout:
- *  friction, wall bounces with spin, soft circle collisions, springs. */
-public class BumpDeckView extends View {
+ *  friction, wall bounces with spin, soft circle collisions, springs.
+ *
+ *  v0.10 GRAVITY / WATER (Jeff): the accelerometer drives the desk.
+ *  Hold the phone upright and every card falls to the bottom; tilt
+ *  and they slide toward the low side; flick the phone and the cards
+ *  slosh — they lag the movement, then wash back, with water drag
+ *  (0.93) and a terminal-velocity cap so it reads as liquid, not
+ *  freefall. Per-card mass variance keeps it organic. Gravity is a
+ *  persistent toggle ('gravity' command, default ON); the sensor
+ *  only runs while this deck is on screen. Pinned cards never fall. */
+public class BumpDeckView extends View implements SensorEventListener {
     private final MainActivity host;
     private final List<Tile> tiles = new ArrayList<>();
     private final Random rng = new Random(7);
@@ -57,10 +72,19 @@ public class BumpDeckView extends View {
     private final Paint lassoP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pinP = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+    // ---- gravity / water (v0.10): the desk obeys the phone ----
+    private SensorManager sensorMgr;
+    private Sensor accel;
+    private boolean gravEnabled = true, gravInit = false;
+    private float gX, gY;                 // low-passed accelerometer (device coords)
+    private float gravX, gravY;           // screen-space gravity accel, px/frame^2
+    private float sloshX, sloshY;         // flick impulse, decays like a wave
+
     static class Tile {
         MainActivity.AppEntry app;
         String key;                 // package name — persistence key
         float x, y, vx, vy, ang, vang, tx, ty, tang, gx, gy;
+        float mass = 1f;            // per-card gravity response (water feel)
         boolean arranging, pinned, selected;
     }
 
@@ -74,6 +98,58 @@ public class BumpDeckView extends View {
         labelP.setTypeface(Typeface.MONOSPACE); labelP.setTextAlign(Paint.Align.CENTER);
         lassoP.setColor(Color.argb(46, 0, 229, 255)); lassoP.setStyle(Paint.Style.FILL);
         pinP.setColor(MainActivity.MAGENTA);
+        sensorMgr = (SensorManager) host.getSystemService(Context.SENSOR_SERVICE);
+        if (sensorMgr != null) accel = sensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        gravEnabled = prefs().getBoolean("__gravity", true);
+    }
+
+    private void sensorOn() {
+        if (sensorMgr != null && accel != null && gravEnabled) {
+            sensorMgr.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME);
+        }
+    }
+    private void sensorOff() { if (sensorMgr != null) sensorMgr.unregisterListener(this); }
+
+    @Override protected void onDetachedFromWindow() {
+        sensorOff();
+        if (dirty) save();
+        super.onDetachedFromWindow();
+    }
+
+    boolean hasAccel() { return accel != null; }
+
+    /** Terminal 'gravity' command. Returns the new state. */
+    boolean toggleGravity() {
+        gravEnabled = !gravEnabled;
+        prefs().edit().putBoolean("__gravity", gravEnabled).apply();
+        if (gravEnabled && active) sensorOn(); else sensorOff();
+        if (!gravEnabled) { sloshX = sloshY = 0; }
+        invalidate();
+        return gravEnabled;
+    }
+
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+
+    @Override public void onSensorChanged(SensorEvent e) {
+        if (e.sensor.getType() != Sensor.TYPE_ACCELEROMETER || !gravEnabled) return;
+        float ax = e.values[0], ay = e.values[1];
+        if (!gravInit) { gX = ax; gY = ay; gravInit = true; }
+        gX += (ax - gX) * 0.12f; gY += (ay - gY) * 0.12f;
+        float lx = ax - gX, ly = ay - gY;   // the phone's own movement, gravity removed
+        int rot = host.getWindowManager().getDefaultDisplay().getRotation();
+        float rx = gX, ry = gY, sx = lx, sy = ly;
+        if (rot == Surface.ROTATION_90) { rx = gY; ry = -gX; sx = ly; sy = -lx; }
+        else if (rot == Surface.ROTATION_270) { rx = -gY; ry = gX; sx = -ly; sy = lx; }
+        else if (rot == Surface.ROTATION_180) { rx = -gX; ry = -gY; sx = -lx; sy = -ly; }
+        float scale = dp(1) * 0.055f;
+        gravX = -rx * scale;
+        gravY = ry * scale;
+        // SLOSH: the cards lag the phone's movement, then wash back,
+        // like water in a glass — contents follow the sensor delta.
+        float cap = dp(3);
+        sloshX = Math.max(-cap, Math.min(cap, sloshX - sx * scale * 2.4f));
+        sloshY = Math.max(-cap, Math.min(cap, sloshY + sy * scale * 2.4f));
+        if (active) invalidate();
     }
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
@@ -83,8 +159,8 @@ public class BumpDeckView extends View {
 
     public void setActive(boolean on) {
         active = on;
-        if (on) { if (!seeded) seed(); invalidate(); }
-        else if (dirty) save();
+        if (on) { if (!seeded) seed(); sensorOn(); invalidate(); }
+        else { sensorOff(); if (dirty) save(); }
     }
 
     // ---------------- persistence ----------------
@@ -118,6 +194,7 @@ public class BumpDeckView extends View {
                 if (t.y > h - ch * 0.4f) t.y = h - ch * 0.4f - (idx % 3) * dp(6);
                 t.ang = -5 + rng.nextFloat() * 10;
             }
+            t.mass = 0.85f + ((t.key.hashCode() & 0x7fffffff) % 100) / 100f * 0.3f;
             tiles.add(t);
             idx++;
         }
@@ -146,6 +223,9 @@ public class BumpDeckView extends View {
         int w = getWidth(), h = getHeight();
         if (w == 0) return false;
         float hz = horizon, cw = cardW(), ch = cardH();
+        sloshX *= 0.86f; sloshY *= 0.86f;
+        if (Math.abs(sloshX) < 0.002f) sloshX = 0;
+        if (Math.abs(sloshY) < 0.002f) sloshY = 0;
         float minX = cw * 0.42f, maxX = w - cw * 0.42f;
         float minY = hz + ch * 0.40f, maxY = h - ch * 0.36f;
         boolean moving = false;
@@ -161,10 +241,30 @@ public class BumpDeckView extends View {
                     t.arranging = false; t.vx = t.vy = 0; t.ang = t.tang;
                 }
             } else {
-                t.vx *= 0.90f; t.vy *= 0.90f; t.vang *= 0.88f;
+                boolean inWater = gravEnabled && gravInit;
+                float drag = inWater ? 0.93f : 0.90f;   // water resists
+                t.vx *= drag; t.vy *= drag; t.vang *= 0.88f;
                 if (Math.abs(t.vx) < 0.03f) t.vx = 0;
                 if (Math.abs(t.vy) < 0.03f) t.vy = 0;
                 if (Math.abs(t.vang) < 0.03f) t.vang = 0;
+                if (inWater) {
+                    // resting against the edge gravity presses on = settled,
+                    // so the desk can still sleep (and save) under gravity
+                    boolean restDn = gravY > 0.02f && t.y >= maxY - 0.7f && Math.abs(t.vy) < 0.7f;
+                    boolean restUp = gravY < -0.02f && t.y <= minY + 0.7f && Math.abs(t.vy) < 0.7f;
+                    boolean restRt = gravX > 0.02f && t.x >= maxX - 0.7f && Math.abs(t.vx) < 0.7f;
+                    boolean restLf = gravX < -0.02f && t.x <= minX + 0.7f && Math.abs(t.vx) < 0.7f;
+                    if (!restDn && !restUp) t.vy += (gravY + sloshY) * t.mass;
+                    else t.vy *= 0.5f;
+                    if (!restRt && !restLf) t.vx += (gravX + sloshX) * t.mass;
+                    else t.vx *= 0.5f;
+                    float sp2 = t.vx * t.vx + t.vy * t.vy, capV = dp(17);
+                    if (sp2 > capV * capV) {
+                        float sc = capV / (float) Math.sqrt(sp2);
+                        t.vx *= sc; t.vy *= sc;
+                    }
+                    if (Math.abs(gravX) + Math.abs(gravY) + Math.abs(sloshX) + Math.abs(sloshY) > 0.05f) dirty = true;
+                }
             }
             t.x += t.vx; t.y += t.vy; t.ang += t.vang;
             if (t.x < minX) { t.x = minX; t.vx = Math.abs(t.vx) * 0.55f; t.vang += t.vy * 0.02f; }
