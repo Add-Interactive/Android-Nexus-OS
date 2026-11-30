@@ -131,7 +131,11 @@ import java.util.Random;
  *  desk that you can pick up, throw, bump into each other and stack
  *  into piles (TIDY / PILES / TOSS on the desk's back wall). BumpTop
  *  was acquired by Google into the Android team and is open source
- *  now; this deck is our homage, hand-rolled physics, no code taken. */
+ *  now; this deck is our homage, hand-rolled physics, no code taken.
+ *  v0.8.1 BUMP DESK DECLUTTERED (Jeff): no mode signage anywhere on
+ *  the desk, no on-desk buttons (tidy/piles/toss are terminal
+ *  commands), the desk fills the full screen, and the shell reduces
+ *  to the icons + the terminal input field alone (applyBumpChrome). */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -1508,6 +1512,31 @@ public class MainActivity extends Activity {
             bumpView.setVisibility(mode == MODE_BUMP ? View.VISIBLE : View.GONE);
             bumpView.setActive(mode == MODE_BUMP && run);
         }
+        applyBumpChrome(mode == MODE_BUMP);
+    }
+
+    /** v0.8.1 (Jeff, on Bump Desk: "don't make this like a demo but an
+     *  actual android desktop — remove all but the icons and the user
+     *  input field"): on BUMP DESK the shell chrome goes away entirely.
+     *  HUD bar (with the tray docked in it) and the SYS edge tab hide,
+     *  content padding zeroes so the desk fills the whole screen, and
+     *  the terminal panel collapses to just its input row — the output
+     *  scroll and grip hide, commands still run (mode/tidy/piles/toss
+     *  included). The SYS drawer stays one left-edge swipe away; every
+     *  other deck restores the full shell untouched. */
+    private void applyBumpChrome(boolean bump) {
+        if (hudBar != null && mode != MODE_GHOST) hudBar.setVisibility(bump ? View.GONE : View.VISIBLE);
+        if (sysTab != null && mode != MODE_GHOST) sysTab.setVisibility(bump ? View.GONE : View.VISIBLE);
+        if (mainContent != null && mode != MODE_GHOST) {
+            if (bump) mainContent.setPadding(0, 0, 0, 0);
+            else mainContent.setPadding(dp(16), dp(20), dp(16), dp(10));
+        }
+        if (termPanel != null && termPanel.getParent() == mainContent) {
+            if (termScroll != null) termScroll.setVisibility(bump ? View.GONE : View.VISIBLE);
+            if (termGrip != null && bump) termGrip.setVisibility(View.GONE);
+            if (bump) termPanel.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (bump) closeTray();
     }
 
     // ---------- v0.7.1 GHOST LENS full-screen chrome ----------
@@ -1837,13 +1866,20 @@ public class MainActivity extends Activity {
         print("nexus@os:~$ " + cmd);
         String low = cmd.toLowerCase(Locale.US);
         if (low.equals("help")) {
-            print("commands: help · mode [1-6|name] · tray · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|mem|batt|wifi] · wifi · world [n] · core · sys · battery · storage · time · clear");
+            print("commands: help · mode [1-7|name] · tray · open <app> · apps (index window) · hide · pop [log|code|apps|eq|stats|mem|batt|wifi] · wifi · world [n] · core · tidy · piles · toss (bump desk) · sys · battery · storage · time · clear");
             print("tray: the little icons at the top-right are a menu — tap them (or type 'tray') for gauges, torch, brightness and quick actions.");
-            print("modes: 1 HOLO DECK · 2 GHOST LENS (camera sphere) · 3 CAROUSEL · 4 CONSTELLATION · 5 GRID DECK · 6 CONSOLE — 'mode' opens the menu; the choice persists.");
+            print("modes: 1 HOLO DECK · 2 GHOST LENS (camera sphere) · 3 CAROUSEL · 4 CONSTELLATION · 5 GRID DECK · 6 CONSOLE · 7 BUMP DESK (physics desk) — 'mode' opens the menu; the choice persists.");
+            print("bump desk: full-screen desktop, icons + input only — 'tidy' grids the cards, 'piles' stacks them, 'toss' scatters them; drag to throw, tap to launch.");
             print("or just type an app name — matches open in a floating window (and orbit the core on the Holo Deck); tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
         } else if (low.equals("mode") || low.startsWith("mode ")) {
             runModeCommand(low.equals("mode") ? "" : low.substring(5).trim());
+        } else if (low.equals("tidy") || low.equals("piles") || low.equals("pile") || low.equals("toss") || low.equals("scatter")) {
+            if (mode != MODE_BUMP || bumpView == null) {
+                print("that lives on the BUMP DESK — 'mode bump' first, then '" + low + "'.");
+            } else if (low.equals("tidy")) { bumpView.tidy(); print("bump desk ▸ tidied into a grid"); }
+            else if (low.equals("toss") || low.equals("scatter")) { bumpView.toss(); print("bump desk ▸ tossed — cards everywhere"); }
+            else { bumpView.piles(); print("bump desk ▸ dealt into piles — tap a top card to launch, drag one out to free it"); }
         } else if (low.equals("tray")) {
             if (trayOpen) closeTray(); else openTray();
         } else if (low.equals("core")) {

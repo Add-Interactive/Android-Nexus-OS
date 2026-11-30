@@ -17,7 +17,10 @@ import java.util.Random;
  *  slides, spins, bumps the others and piles up against the desk edges.
  *  TIDY springs everything into a neat grid, PILES stacks apps into
  *  messy heaps (drag the top card off, or tap it to launch), TOSS
- *  scatters the desk. A clean tap launches; a drag never does.
+ *  scatters the desk — all three are terminal commands now (v0.8.1:
+ *  Jeff wanted a real desktop, not a demo — no signage, no on-desk
+ *  buttons, the desk fills the whole screen). A clean tap launches;
+ *  a drag never does.
  *  Physics is a small hand-rolled solver: friction, wall bounces with
  *  spin, circle-approx card collisions, and spring arranging. */
 public class BumpDeckView extends View {
@@ -37,11 +40,6 @@ public class BumpDeckView extends View {
     private final Paint edgeP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shadowP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint labelP = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint btnP = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint btnTP = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint signP = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF[] btnRects = new RectF[3];
-    private static final String[] BTN = {"TIDY", "PILES", "TOSS"};
 
     static class Tile {
         MainActivity.AppEntry app;
@@ -56,10 +54,6 @@ public class BumpDeckView extends View {
         edgeP.setColor(Color.argb(200, 0, 229, 255)); edgeP.setStyle(Paint.Style.STROKE); edgeP.setStrokeWidth(1.6f);
         shadowP.setColor(Color.argb(110, 0, 0, 0));
         labelP.setTypeface(Typeface.MONOSPACE); labelP.setTextAlign(Paint.Align.CENTER);
-        btnTP.setTypeface(Typeface.MONOSPACE); btnTP.setTextAlign(Paint.Align.CENTER);
-        btnTP.setColor(MainActivity.CYAN); btnTP.setTextSize(dp(12));
-        signP.setTypeface(Typeface.MONOSPACE); signP.setTextAlign(Paint.Align.CENTER);
-        for (int i = 0; i < 3; i++) btnRects[i] = new RectF();
     }
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
@@ -143,7 +137,7 @@ public class BumpDeckView extends View {
     }
 
     // ---------------- actions ----------------
-    private void tidy() {
+    void tidy() {
         int w = getWidth(), h = getHeight();
         float hz = horizon, cw = cardW(), ch = cardH();
         int cols = Math.max(3, (int) ((w - dp(16)) / (cw + dp(10))));
@@ -157,7 +151,7 @@ public class BumpDeckView extends View {
         }
     }
 
-    private void piles() {
+    void piles() {
         int w = getWidth(), h = getHeight();
         float hz = horizon;
         int nPiles = Math.max(3, Math.min(6, tiles.size() / 7));
@@ -181,7 +175,7 @@ public class BumpDeckView extends View {
         tiles.clear(); tiles.addAll(order);
     }
 
-    private void toss() {
+    void toss() {
         for (Tile t : tiles) {
             t.arranging = false;
             double a = rng.nextDouble() * Math.PI * 2;
@@ -206,11 +200,6 @@ public class BumpDeckView extends View {
         wallP.setColor(Color.argb(36, 0, 229, 255));
         for (int i = 1; i < 5; i++) c.drawRect(0, hz * i / 5f, w, hz * i / 5f + 1, wallP);
         for (int i = 1; i < 8; i++) c.drawRect(w * i / 8f, 0, w * i / 8f + 1, hz, wallP);
-        // wall sign
-        signP.setTextSize(dp(17)); signP.setColor(Color.argb(190, 0, 229, 255));
-        c.drawText("▚ BUMP DESK ▞", w / 2f, hz * 0.42f, signP);
-        signP.setTextSize(dp(9)); signP.setColor(Color.argb(150, 110, 160, 175));
-        c.drawText("drag to throw · tap to launch · cards are physical here", w / 2f, hz * 0.42f + dp(18), signP);
         // desk floor: perspective trapezoid sheen + converging lines
         floorP.setColor(Color.rgb(2, 10, 14));
         c.drawRect(0, hz, w, h, floorP);
@@ -224,17 +213,6 @@ public class BumpDeckView extends View {
             c.drawLine(0, y, w, y, lineP);
         }
         lineP.setAlpha(120); c.drawLine(0, hz, w, hz, lineP); lineP.setAlpha(80);
-
-        // buttons on the wall, right side
-        float bw = dp(64), bh = dp(28), bx = w - bw - dp(10), by = hz - bh - dp(10);
-        for (int i = 0; i < 3; i++) {
-            RectF r = btnRects[i];
-            r.set(bx - i * (bw + dp(8)), by, bx - i * (bw + dp(8)) + bw, by + bh);
-            btnP.setColor(Color.argb(150, 1, 24, 30));
-            c.drawRoundRect(r, dp(5), dp(5), btnP);
-            edgeP.setAlpha(170); c.drawRoundRect(r, dp(5), dp(5), edgeP);
-            c.drawText(BTN[i], r.centerX(), r.centerY() + dp(5), btnTP);
-        }
 
         // cards in draw order (later = on top)
         float cw = cardW(), ch = cardH();
@@ -288,12 +266,6 @@ public class BumpDeckView extends View {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
                 downX = lastX = x; downY = lastY = y; downT = System.currentTimeMillis();
-                for (int i = 0; i < 3; i++) {
-                    if (btnRects[i].contains(x, y)) {
-                        if (i == 0) tidy(); else if (i == 1) piles(); else toss();
-                        return true;
-                    }
-                }
                 Tile t = hitTile(x, y);
                 if (t != null) {
                     held = t;

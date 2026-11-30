@@ -3,6 +3,23 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.8.1 — BUMP DESK, DECLUTTERED
+
+Jeff: *"Don't need anything saying what mode this is. Utilize the
+full screen. Don't make this like a demo but an actual Android
+desktop — remove all but the icons and the user input field."* Done:
+
+- **No signage** — the "BUMP DESK" wall sign and hint line are gone;
+  nothing on the desk names the mode
+- **Full screen** — HUD bar, tray and SYS edge tab hide, padding
+  zeroes, the desk surface fills the entire display
+- **Icons + input only** — the terminal collapses to its input row
+  at the bottom; the output scroll hides (commands still run)
+- **No on-desk buttons** — TIDY / PILES / TOSS are now terminal
+  commands: `tidy`, `piles`, `toss`
+- The SYS drawer is still one left-edge swipe away; switching modes
+  (`mode holo` etc.) restores the full shell untouched
+
 ## v0.8 — BUMP DESK (MODE 7)
 
 Jeff: *"Look at this website and what this does — I'd like to make a
