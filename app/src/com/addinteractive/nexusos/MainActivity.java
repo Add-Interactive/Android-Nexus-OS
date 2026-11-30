@@ -103,7 +103,7 @@ import java.util.Random;
  *  CONSTELLATION (apps as star-nodes on a chart), GRID DECK (a fast
  *  filterable app grid) and CONSOLE (pure terminal + status strip).
  *  The terminal bar, pop-up windows, SYS drawer and every command work
- *  identically in all six; windows always float above the mode. The
+ *  identically in all decks; windows always float above the mode. The
  *  `mode` command / picker window / drawer entry switch decks.
  *  v0.7.1 GHOST LENS refinement (Jeff, after living in it): the camera
  *  takes the FULL screen — HUD bar, edge tab and terminal panel all
@@ -125,7 +125,13 @@ import java.util.Random;
  *  memory/battery windows, mode picker, drawer and Android Settings.
  *  In GHOST LENS the strip floats translucent at the top-right like
  *  the SYS ghost; in CONSOLE it replaces the old text status strip.
- *  Tray, drawer and the Ghost terminal are mutually exclusive. */
+ *  Tray, drawer and the Ghost terminal are mutually exclusive.
+ *  v0.8 BUMP DESK (Jeff, pointing at bumptop.github.io): MODE 7 takes
+ *  BumpTop's physics desk — apps as physical cards on a perspective
+ *  desk that you can pick up, throw, bump into each other and stack
+ *  into piles (TIDY / PILES / TOSS on the desk's back wall). BumpTop
+ *  was acquired by Google into the Android team and is open source
+ *  now; this deck is our homage, hand-rolled physics, no code taken. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -149,9 +155,9 @@ public class MainActivity extends Activity {
 
     // ---- v0.7 MODES ----
     static final int MODE_HOLO = 0, MODE_GHOST = 1, MODE_CAROUSEL = 2,
-                     MODE_CONSTELLATION = 3, MODE_GRID = 4, MODE_CONSOLE = 5;
+                     MODE_CONSTELLATION = 3, MODE_GRID = 4, MODE_CONSOLE = 5, MODE_BUMP = 6;
     static final String[] MODE_NAMES = {
-        "HOLO DECK", "GHOST LENS", "CAROUSEL", "CONSTELLATION", "GRID DECK", "CONSOLE"
+        "HOLO DECK", "GHOST LENS", "CAROUSEL", "CONSTELLATION", "GRID DECK", "CONSOLE", "BUMP DESK"
     };
     static final String[] MODE_DESCS = {
         "the original — world art, holographic core, orbiting search icons",
@@ -159,7 +165,8 @@ public class MainActivity extends Activity {
         "apps on a spinning 3D cylinder band — drag, fling, tap to launch",
         "apps as glowing star-nodes on a chart — tap a star, tap again to launch",
         "the speed deck — clean app grid with a live filter, no theatrics",
-        "the purist deck — full-screen terminal, world dimmed, tray up top"
+        "the purist deck — full-screen terminal, world dimmed, tray up top",
+        "BumpTop reborn — apps as physical cards on a 3D desk: throw, bump, pile, tidy"
     };
     private int mode = MODE_HOLO;
     private boolean resumed = false;
@@ -172,6 +179,7 @@ public class MainActivity extends Activity {
     private CarouselView carouselView;
     private ConstellationView constellationView;
     private GridDeckView gridDeckView;
+    private BumpDeckView bumpView;
     private boolean drawerOpen = false;
     // ---- v0.7.1 GHOST LENS full-screen chrome ----
     private LinearLayout hudBar;        // the top bar (hidden in GHOST)
@@ -464,6 +472,9 @@ public class MainActivity extends Activity {
         gridDeckView = new GridDeckView(this);
         gridDeckView.setVisibility(View.GONE);
         modeBody.addView(gridDeckView, new FrameLayout.LayoutParams(-1, -1));
+        bumpView = new BumpDeckView(this);
+        bumpView.setVisibility(View.GONE);
+        modeBody.addView(bumpView, new FrameLayout.LayoutParams(-1, -1));
 
         // Terminal panel
         LinearLayout term = new LinearLayout(this);
@@ -678,7 +689,7 @@ public class MainActivity extends Activity {
         else if (kind.equals("stats")) { winH = dp(215); }
         else if (kind.equals("mem")) { winW = dp(330); winH = dp(330); }  // visual composition + text needs the room
         else if (kind.equals("batt")) { winW = dp(320); winH = dp(320); } // ring gauge + history + readouts
-        else if (kind.equals("mode")) { winW = dp(320); winH = dp(352); } // six deck rows + descriptions
+        else if (kind.equals("mode")) { winW = dp(320); winH = dp(400); } // seven deck rows + descriptions
         if (layerW > 0) winW = Math.min(winW, Math.max(dp(220), layerW - dp(16)));
         int left = dp(12) + (popSpawnCount % 3) * dp(26);
         int top = dp(76) + (popSpawnCount % 3) * dp(36);
@@ -1036,7 +1047,7 @@ public class MainActivity extends Activity {
         col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
         col.addView(tv("╚ system drawers v0.7.2", 11, DIM, true));
         addDrawerItem(col, "▸ SYSTEM TRAY", v -> { toggleDrawer(false); openTray(); });
-        addDrawerItem(col, "▸ MODE — SIX DECKS", v -> { toggleDrawer(false); spawnPopup("mode"); });
+        addDrawerItem(col, "▸ MODE — SEVEN DECKS", v -> { toggleDrawer(false); spawnPopup("mode"); });
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
         addDrawerItem(col, "▸ WIFI TRACKER", v -> { toggleDrawer(false); spawnPopup("wifi"); });
         addDrawerItem(col, "▸ MEMORY", v -> { toggleDrawer(false); spawnPopup("mem"); });
@@ -1415,6 +1426,7 @@ public class MainActivity extends Activity {
         else if (a.startsWith("const")) setMode(MODE_CONSTELLATION);
         else if (a.startsWith("grid")) setMode(MODE_GRID);
         else if (a.startsWith("conso")) setMode(MODE_CONSOLE);
+        else if (a.startsWith("bump")) setMode(MODE_BUMP);
         else print("ERR: no deck matches '" + arg + "' — 'mode' opens the menu");
     }
 
@@ -1444,6 +1456,7 @@ public class MainActivity extends Activity {
                 case MODE_CONSTELLATION: statusLine.setText("▸ CONSTELLATION · STAR CHART"); break;
                 case MODE_GRID: statusLine.setText("▸ GRID DECK · EVERY APP, ONE TAP"); break;
                 case MODE_CONSOLE: statusLine.setText("▸ CONSOLE · TERMINAL ONLY"); break;
+                case MODE_BUMP: statusLine.setText("▸ BUMP DESK · PHYSICS DESK — THROW SOMETHING"); break;
                 default: statusLine.setText("▸ HOLO DECK ONLINE · ICONS SEALED — TYPE TO SEARCH · MATCHES ORBIT THE CORE");
             }
         }
@@ -1457,7 +1470,7 @@ public class MainActivity extends Activity {
             } else {
                 worldView.setVisibility(View.VISIBLE);
                 worldView.setAlpha(mode == MODE_CONSOLE ? 0.18f : mode == MODE_CAROUSEL ? 0.5f
-                    : mode == MODE_GRID ? 0.35f : mode == MODE_CONSTELLATION ? 0.8f : 1f);
+                    : mode == MODE_GRID ? 0.35f : mode == MODE_CONSTELLATION ? 0.8f : mode == MODE_BUMP ? 0.3f : 1f);
                 if (resumed) worldView.start();
             }
         }
@@ -1490,6 +1503,10 @@ public class MainActivity extends Activity {
         if (gridDeckView != null) {
             gridDeckView.setVisibility(mode == MODE_GRID ? View.VISIBLE : View.GONE);
             if (mode == MODE_GRID && run) gridDeckView.setActive(true);
+        }
+        if (bumpView != null) {
+            bumpView.setVisibility(mode == MODE_BUMP ? View.VISIBLE : View.GONE);
+            bumpView.setActive(mode == MODE_BUMP && run);
         }
     }
 
@@ -1754,13 +1771,13 @@ public class MainActivity extends Activity {
             "boot: system tray ......... ONLINE — the little icons top-right are a menu ('tray')",
             "boot: depth engine ........ " + (sensorOk ? "OK — tilt the phone, windows drift in 3D" : "NO SENSOR — STATIC DEPTH"),
             "boot: inset shield ........ OK — prompt rides above nav + keyboard",
-            "boot: mode deck ........... " + MODE_NAMES[mode] + " — 'mode' opens the menu · six decks, one OS",
+            "boot: mode deck ........... " + MODE_NAMES[mode] + " — 'mode' opens the menu · seven decks, one OS",
             "boot: popup terminals ..... READY ('pop' · 'pop eq' · 'pop stats' · 'pop mem' · 'pop batt' · 'wifi')",
             "boot: constellation ....... " + (mode == MODE_HOLO ? "STANDING BY — syslog + memory + battery, visual + text" : "HELD — the constellation belongs to HOLO DECK; this deck starts clear"),
             "boot: wifi tracker ........ APP ONLINE — real contacts only, never faked",
             "boot: app index ........... SEALED",
             "icons stay hidden. type an app name — matches open in a floating window.",
-            "type 'mode' for the six decks. type 'help' for commands."
+            "type 'mode' for the seven decks. type 'help' for commands."
         };
         for (int i = 0; i < lines.length; i++) {
             final String line = lines[i];

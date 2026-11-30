@@ -3,6 +3,25 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.8 — BUMP DESK (MODE 7)
+
+Jeff: *"Look at this website and what this does — I'd like to make a
+mode like BumpTop."* BumpTop (bumptop.github.io) was the 3D physics
+desktop from the University of Toronto that Google acquired into the
+Android team; it's open source now. **BUMP DESK** is our homage as
+mode 7 of 7 — no code taken, physics hand-rolled:
+
+- Your apps are **physical cards on a perspective desk** (back wall +
+  converging floor grid, depth-scaled by how far back a card sits)
+- **Pick a card up and throw it** — it slides with friction, spins,
+  bounces off the desk edges, and **bumps other cards**, which shove
+  and spin in turn (soft circle-collision solver)
+- **TIDY** springs every card into a neat straightened grid,
+  **PILES** deals the desk into messy overlapping stacks (drag the top
+  card off a pile, or tap it to launch), **TOSS** scatters everything
+- A **clean tap launches**; a drag never does. Switch with `mode`,
+  `mode 7`, or `mode bump`
+
 ## v0.7.2 — SYSTEM TRAY
 
 Jeff: *"Can you make the system tray little icon menu that opens."*
