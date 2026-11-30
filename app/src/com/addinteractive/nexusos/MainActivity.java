@@ -135,7 +135,14 @@ import java.util.Random;
  *  v0.8.1 BUMP DESK DECLUTTERED (Jeff): no mode signage anywhere on
  *  the desk, no on-desk buttons (tidy/piles/toss are terminal
  *  commands), the desk fills the full screen, and the shell reduces
- *  to the icons + the terminal input field alone (applyBumpChrome). */
+ *  to the icons + the terminal input field alone (applyBumpChrome).
+ *  v0.9 BUMP DESK II (Jeff: "continue with the bump top mode — this
+ *  needs work"): BumpDeckView rebuilt as a real desktop — card
+ *  layout PERSISTS across restarts (first run deals a tidy grid),
+ *  drag a card onto the back wall to PIN it (drag back down to
+ *  free), LASSO empty desk to select a group and drag/throw it
+ *  together, and the physics/redraw loop sleeps when the desk is
+ *  still instead of burning frames. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);

@@ -3,6 +3,24 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.9 — BUMP DESK II
+
+Jeff: *"Continue with the BumpTop mode — this needs work."* The desk
+grew from a physics demo into a desktop that remembers and obeys:
+
+- **Persistent layout** — card positions, angles and pins are saved
+  per app and restored on every start; the desk you arrange is the
+  desk you come back to. First run deals a **tidy grid**, not a spill
+- **Pin to wall** — drag a card onto the back wall and it pins there
+  (straight, small, magenta pushpin), out of the physics and immune
+  to collisions — pinned cards act as immovable obstacles. Drag one
+  back down off the wall to free it
+- **Lasso** — drag on empty desk to rubber-band a group; drag any
+  member to move the whole group, fling to throw it together. Tap
+  empty desk to clear the selection (selected cards edge green)
+- **Settle-aware engine** — physics and redraw sleep when the desk
+  is still and wake on touch; no constant frame burn
+
 ## v0.8.1 — BUMP DESK, DECLUTTERED
 
 Jeff: *"Don't need anything saying what mode this is. Utilize the

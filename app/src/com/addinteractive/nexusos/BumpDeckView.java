@@ -1,5 +1,6 @@
 package com.addinteractive.nexusos;
 
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -9,42 +10,58 @@ import android.view.MotionEvent;
 import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
-/** BUMP DESK mode (v0.8) — a love letter to BumpTop (bumptop.github.io):
- *  the 3D physics desktop Google acquired, now open source. Your apps
- *  are physical cards on a perspective desk: pick one up, throw it, it
- *  slides, spins, bumps the others and piles up against the desk edges.
- *  TIDY springs everything into a neat grid, PILES stacks apps into
- *  messy heaps (drag the top card off, or tap it to launch), TOSS
- *  scatters the desk — all three are terminal commands now (v0.8.1:
- *  Jeff wanted a real desktop, not a demo — no signage, no on-desk
- *  buttons, the desk fills the whole screen). A clean tap launches;
- *  a drag never does.
- *  Physics is a small hand-rolled solver: friction, wall bounces with
- *  spin, circle-approx card collisions, and spring arranging. */
+/** BUMP DESK mode (v0.8, decluttered v0.8.1, rebuilt v0.9) — a love
+ *  letter to BumpTop (bumptop.github.io): the 3D physics desktop
+ *  Google acquired, now open source. Your apps are physical cards on
+ *  a perspective desk: pick one up, throw it, it slides, spins, bumps
+ *  the others and piles up against the desk edges.
+ *
+ *  v0.9 turns the demo into a desktop that remembers and obeys:
+ *  - PERSISTENT LAYOUT: where you leave a card is where it stays —
+ *    positions/angles/pins persist per app across restarts. First run
+ *    deals a tidy grid, not a random scatter.
+ *  - PIN TO WALL: drag a card onto the back wall and it pins there,
+ *    straight and small, out of the physics. Drag it back down to
+ *    free it. Pinned cards are immovable obstacles to the others.
+ *  - LASSO: drag on empty desk to rubber-band a group, then drag any
+ *    member to move — or throw — the whole group together. Tap empty
+ *    desk to clear the selection.
+ *  - SETTLE-AWARE: the solver and redraw loop sleep when the desk is
+ *    still; a touch wakes them. No constant frame burn.
+ *  tidy / piles / toss are terminal commands (host calls in). A clean
+ *  tap launches; a drag never does. Hand-rolled physics throughout:
+ *  friction, wall bounces with spin, soft circle collisions, springs. */
 public class BumpDeckView extends View {
     private final MainActivity host;
     private final List<Tile> tiles = new ArrayList<>();
     private final Random rng = new Random(7);
-    private boolean active = false, seeded = false;
+    private boolean active = false, seeded = false, dirty = false;
     private Tile held = null;
+    private boolean groupDrag = false, selecting = false;
     private float grabDx, grabDy, lastX, lastY, downX, downY;
+    private float selX0, selY0, selX1, selY1;
     private long downT;
-    private float horizon; // y of the wall/floor seam, set in onDraw
+    private float horizon;
 
     private final Paint wallP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint floorP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint lineP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cardP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edgeP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint selEdgeP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shadowP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint labelP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint lassoP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pinP = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     static class Tile {
         MainActivity.AppEntry app;
-        float x, y, vx, vy, ang, vang, tx, ty, tang;
-        boolean arranging;
+        String key;                 // package name — persistence key
+        float x, y, vx, vy, ang, vang, tx, ty, tang, gx, gy;
+        boolean arranging, pinned, selected;
     }
 
     public BumpDeckView(MainActivity host) {
@@ -52,45 +69,88 @@ public class BumpDeckView extends View {
         this.host = host;
         lineP.setColor(Color.argb(80, 0, 229, 255)); lineP.setStrokeWidth(1.4f);
         edgeP.setColor(Color.argb(200, 0, 229, 255)); edgeP.setStyle(Paint.Style.STROKE); edgeP.setStrokeWidth(1.6f);
+        selEdgeP.setColor(MainActivity.GREEN); selEdgeP.setStyle(Paint.Style.STROKE); selEdgeP.setStrokeWidth(2.6f);
         shadowP.setColor(Color.argb(110, 0, 0, 0));
         labelP.setTypeface(Typeface.MONOSPACE); labelP.setTextAlign(Paint.Align.CENTER);
+        lassoP.setColor(Color.argb(46, 0, 229, 255)); lassoP.setStyle(Paint.Style.FILL);
+        pinP.setColor(MainActivity.MAGENTA);
     }
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
     private float cardW() { return dp(74); }
     private float cardH() { return dp(84); }
+    private SharedPreferences prefs() { return host.getSharedPreferences("bumpdesk", 0); }
 
     public void setActive(boolean on) {
         active = on;
         if (on) { if (!seeded) seed(); invalidate(); }
+        else if (dirty) save();
     }
 
-    /** (Re)deal the cards across the desk floor. */
+    // ---------------- persistence ----------------
     private void seed() {
         tiles.clear();
         int w = getWidth(), h = getHeight();
-        if (w == 0) return; // onDraw will seed once laid out
+        if (w == 0) return;
         float hz = h * 0.30f;
+        SharedPreferences sp = prefs();
+        float cw = cardW(), ch = cardH();
+        int cols = Math.max(3, (int) ((w - dp(16)) / (cw + dp(10))));
+        int idx = 0;
         for (MainActivity.AppEntry e : host.appList()) {
             Tile t = new Tile();
             t.app = e;
-            t.x = dp(50) + rng.nextFloat() * (w - dp(100));
-            t.y = hz + dp(46) + rng.nextFloat() * (h - hz - dp(110));
-            t.ang = -16 + rng.nextFloat() * 32;
+            t.key = e.comp.getPackageName();
+            String saved = sp.getString(t.key, null);
+            if (saved != null) {
+                try {
+                    String[] parts = saved.split(",");
+                    t.x = Float.parseFloat(parts[0]) * w;
+                    t.y = Float.parseFloat(parts[1]) * h;
+                    t.ang = Float.parseFloat(parts[2]);
+                    t.pinned = "1".equals(parts[3]);
+                } catch (Exception ex) { saved = null; }
+            }
+            if (saved == null) {
+                // first run: deal a tidy grid — a desktop, not a spill
+                t.x = dp(14) + cw / 2f + (idx % cols) * (cw + dp(10));
+                t.y = hz + dp(20) + ch / 2f + (idx / cols) * (ch + dp(8));
+                if (t.y > h - ch * 0.4f) t.y = h - ch * 0.4f - (idx % 3) * dp(6);
+                t.ang = -5 + rng.nextFloat() * 10;
+            }
             tiles.add(t);
+            idx++;
         }
         seeded = true;
     }
 
-    // ---------------- physics ----------------
-    private void step() {
+    private void save() {
         int w = getWidth(), h = getHeight();
-        if (w == 0) return;
+        if (w == 0 || h == 0) return;
+        SharedPreferences.Editor ed = prefs().edit();
+        for (Tile t : tiles) {
+            ed.putString(t.key, String.format(Locale.US, "%f,%f,%f,%s",
+                t.x / w, t.y / h, t.ang, t.pinned ? "1" : "0"));
+        }
+        ed.apply();
+        dirty = false;
+    }
+
+    // ---------------- physics ----------------
+    private boolean awake(Tile t) {
+        return t.arranging || Math.abs(t.vx) > 0.04f || Math.abs(t.vy) > 0.04f || Math.abs(t.vang) > 0.04f;
+    }
+
+    /** One solver step. Returns true while anything is still moving. */
+    private boolean step() {
+        int w = getWidth(), h = getHeight();
+        if (w == 0) return false;
         float hz = horizon, cw = cardW(), ch = cardH();
         float minX = cw * 0.42f, maxX = w - cw * 0.42f;
         float minY = hz + ch * 0.40f, maxY = h - ch * 0.36f;
+        boolean moving = false;
         for (Tile t : tiles) {
-            if (t == held) continue;
+            if (t == held || t.pinned) continue;
             if (t.arranging) {
                 t.vx += (t.tx - t.x) * 0.045f; t.vy += (t.ty - t.y) * 0.045f;
                 t.vx *= 0.76f; t.vy *= 0.76f;
@@ -104,39 +164,46 @@ public class BumpDeckView extends View {
                 t.vx *= 0.90f; t.vy *= 0.90f; t.vang *= 0.88f;
                 if (Math.abs(t.vx) < 0.03f) t.vx = 0;
                 if (Math.abs(t.vy) < 0.03f) t.vy = 0;
+                if (Math.abs(t.vang) < 0.03f) t.vang = 0;
             }
             t.x += t.vx; t.y += t.vy; t.ang += t.vang;
-            // desk edges: bounce + a little spin off the impact
             if (t.x < minX) { t.x = minX; t.vx = Math.abs(t.vx) * 0.55f; t.vang += t.vy * 0.02f; }
             if (t.x > maxX) { t.x = maxX; t.vx = -Math.abs(t.vx) * 0.55f; t.vang -= t.vy * 0.02f; }
             if (t.y < minY) { t.y = minY; t.vy = Math.abs(t.vy) * 0.55f; t.vang -= t.vx * 0.02f; }
             if (t.y > maxY) { t.y = maxY; t.vy = -Math.abs(t.vy) * 0.55f; t.vang += t.vx * 0.02f; }
+            if (awake(t)) moving = true;
         }
-        // card vs card: soft circle push-apart, share a little velocity
         float r = cw * 0.52f;
         for (int i = 0; i < tiles.size(); i++) {
             Tile a = tiles.get(i);
             for (int j = i + 1; j < tiles.size(); j++) {
                 Tile b = tiles.get(j);
+                boolean aLive = a == held || awake(a), bLive = b == held || awake(b);
+                if (!aLive && !bLive) continue;
                 float dx = b.x - a.x, dy = b.y - a.y;
                 float d2 = dx * dx + dy * dy, min = r * 1.35f;
                 if (d2 > 0.01f && d2 < min * min) {
                     float d = (float) Math.sqrt(d2), push = (min - d) / 2f;
                     float nx = dx / d, ny = dy / d;
-                    if (a != held) { a.x -= nx * push; a.y -= ny * push; }
-                    if (b != held) { b.x += nx * push; b.y += ny * push; }
+                    boolean aFree = a != held && !a.pinned, bFree = b != held && !b.pinned;
+                    if (aFree && bFree) { a.x -= nx * push; a.y -= ny * push; b.x += nx * push; b.y += ny * push; }
+                    else if (aFree) { a.x -= nx * push * 2; a.y -= ny * push * 2; }
+                    else if (bFree) { b.x += nx * push * 2; b.y += ny * push * 2; }
                     float rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
                     if (rel < 0) {
                         float imp = -rel * 0.35f;
-                        if (a != held) { a.vx -= nx * imp; a.vy -= ny * imp; a.vang += imp * 0.01f; }
-                        if (b != held) { b.vx += nx * imp; b.vy += ny * imp; b.vang -= imp * 0.01f; }
+                        if (aFree) { a.vx -= nx * imp; a.vy -= ny * imp; a.vang += imp * 0.01f; }
+                        if (bFree) { b.vx += nx * imp; b.vy += ny * imp; b.vang -= imp * 0.01f; }
                     }
+                    moving = true;
                 }
             }
         }
+        if (!moving && dirty && held == null) save();
+        return moving;
     }
 
-    // ---------------- actions ----------------
+    // ---------------- actions (terminal commands call these) ----------------
     void tidy() {
         int w = getWidth(), h = getHeight();
         float hz = horizon, cw = cardW(), ch = cardH();
@@ -144,11 +211,13 @@ public class BumpDeckView extends View {
         float x0 = dp(14) + cw / 2f, y0 = hz + dp(20) + ch / 2f;
         for (int i = 0; i < tiles.size(); i++) {
             Tile t = tiles.get(i);
+            t.pinned = false; t.selected = false;
             t.tx = x0 + (i % cols) * (cw + dp(10));
             t.ty = y0 + (i / cols) * (ch + dp(8));
             if (t.ty > h - ch * 0.4f) t.ty = h - ch * 0.4f - (i % 3) * dp(6);
             t.tang = 0; t.arranging = true;
         }
+        dirty = true; invalidate();
     }
 
     void piles() {
@@ -161,11 +230,10 @@ public class BumpDeckView extends View {
             py[i] = hz + (h - hz) * (0.35f + 0.3f * ((i * 37) % 3) / 2f);
         }
         int[] depth = new int[nPiles];
-        // deal in list order; draw order becomes deal order, so the
-        // last card dealt sits on top of its pile
         List<Tile> order = new ArrayList<>(tiles);
         for (int i = 0; i < order.size(); i++) {
             Tile t = order.get(i);
+            t.pinned = false; t.selected = false;
             int pi = i % nPiles, d = depth[pi]++;
             t.tx = px[pi] + ((d * 29) % 13) - 6;
             t.ty = py[pi] + ((d * 41) % 11) - 5 - d * 1.2f;
@@ -173,16 +241,28 @@ public class BumpDeckView extends View {
             t.arranging = true;
         }
         tiles.clear(); tiles.addAll(order);
+        dirty = true; invalidate();
     }
 
     void toss() {
         for (Tile t : tiles) {
+            if (t.pinned) continue;
             t.arranging = false;
             double a = rng.nextDouble() * Math.PI * 2;
             float sp = dp(6) + rng.nextFloat() * dp(16);
             t.vx = (float) (Math.cos(a) * sp); t.vy = (float) (Math.sin(a) * sp);
             t.vang = -8 + rng.nextFloat() * 16;
         }
+        dirty = true; invalidate();
+    }
+
+    private void clearSelection() {
+        for (Tile t : tiles) t.selected = false;
+    }
+
+    private int selectionSize() {
+        int n = 0; for (Tile t : tiles) if (t.selected) n++;
+        return n;
     }
 
     // ---------------- drawing ----------------
@@ -192,7 +272,7 @@ public class BumpDeckView extends View {
         horizon = h * 0.30f;
         float hz = horizon;
         if (!seeded && active) seed();
-        step();
+        boolean moving = step();
 
         // back wall
         wallP.setColor(Color.rgb(3, 14, 20));
@@ -200,7 +280,7 @@ public class BumpDeckView extends View {
         wallP.setColor(Color.argb(36, 0, 229, 255));
         for (int i = 1; i < 5; i++) c.drawRect(0, hz * i / 5f, w, hz * i / 5f + 1, wallP);
         for (int i = 1; i < 8; i++) c.drawRect(w * i / 8f, 0, w * i / 8f + 1, hz, wallP);
-        // desk floor: perspective trapezoid sheen + converging lines
+        // desk floor
         floorP.setColor(Color.rgb(2, 10, 14));
         c.drawRect(0, hz, w, h, floorP);
         lineP.setAlpha(46);
@@ -214,41 +294,54 @@ public class BumpDeckView extends View {
         }
         lineP.setAlpha(120); c.drawLine(0, hz, w, hz, lineP); lineP.setAlpha(80);
 
-        // cards in draw order (later = on top)
-        float cw = cardW(), ch = cardH();
-        for (Tile t : tiles) {
-            float depthScale = 0.74f + 0.42f * ((t.y - hz) / Math.max(1f, h - hz));
-            float s = depthScale * (t == held ? 1.22f : 1f);
-            float w2 = cw * s, h2 = ch * s;
-            c.save();
-            c.translate(t.x, t.y);
-            c.rotate(t.ang);
-            // contact shadow, grows when the card is picked up
-            shadowP.setAlpha(t == held ? 70 : 115);
-            c.drawRoundRect(new RectF(-w2 / 2f + dp(4), -h2 / 2f + dp(7), w2 / 2f + dp(4), h2 / 2f + dp(7)), dp(9), dp(9), shadowP);
-            cardP.setColor(t == held ? Color.argb(245, 4, 34, 42) : Color.argb(228, 3, 22, 29));
-            RectF card = new RectF(-w2 / 2f, -h2 / 2f, w2 / 2f, h2 / 2f);
-            c.drawRoundRect(card, dp(9), dp(9), cardP);
-            edgeP.setAlpha(t == held ? 255 : 150);
-            c.drawRoundRect(card, dp(9), dp(9), edgeP);
-            // icon
-            int is = (int) (dp(40) * s);
-            if (t.app.icon != null) {
-                int top = -is / 2 - (int) (dp(9) * s);
-                t.app.icon.setBounds(-is / 2, top, is / 2, top + is);
-                t.app.icon.draw(c);
-            }
-            // label
-            labelP.setTextSize(9.5f * s + 2f);
-            labelP.setColor(MainActivity.PALE);
-            String lab = t.app.label;
-            while (lab.length() > 3 && labelP.measureText(lab) > w2 - dp(8)) lab = lab.substring(0, lab.length() - 1);
-            if (lab.length() < t.app.label.length()) lab = lab.substring(0, Math.max(1, lab.length() - 1)) + "…";
-            c.drawText(lab, 0, h2 / 2f - dp(8) * s, labelP);
-            c.restore();
+        // pinned cards first (they live on the wall, behind the desk play)
+        for (Tile t : tiles) if (t.pinned) drawCard(c, t, hz, h);
+        for (Tile t : tiles) if (!t.pinned) drawCard(c, t, hz, h);
+
+        // lasso rubber band
+        if (selecting) {
+            RectF r = new RectF(Math.min(selX0, selX1), Math.min(selY0, selY1),
+                                Math.max(selX0, selX1), Math.max(selY0, selY1));
+            c.drawRect(r, lassoP);
+            edgeP.setAlpha(200); c.drawRect(r, edgeP); edgeP.setAlpha(200);
         }
 
-        if (active) postInvalidateDelayed(30);
+        // sleep when the desk is still — a touch wakes us
+        if (active && (moving || held != null || selecting)) postInvalidateDelayed(30);
+    }
+
+    private void drawCard(Canvas c, Tile t, float hz, int h) {
+        float cw = cardW(), ch = cardH();
+        float depthScale = t.pinned ? 0.66f
+            : 0.74f + 0.42f * ((t.y - hz) / Math.max(1f, h - hz));
+        float s = depthScale * (t == held ? 1.22f : 1f);
+        float w2 = cw * s, h2 = ch * s;
+        c.save();
+        c.translate(t.x, t.y);
+        c.rotate(t.pinned ? 0 : t.ang);
+        if (!t.pinned) {
+            shadowP.setAlpha(t == held ? 70 : 115);
+            c.drawRoundRect(new RectF(-w2 / 2f + dp(4), -h2 / 2f + dp(7), w2 / 2f + dp(4), h2 / 2f + dp(7)), dp(9), dp(9), shadowP);
+        }
+        cardP.setColor(t == held ? Color.argb(245, 4, 34, 42) : Color.argb(228, 3, 22, 29));
+        RectF card = new RectF(-w2 / 2f, -h2 / 2f, w2 / 2f, h2 / 2f);
+        c.drawRoundRect(card, dp(9), dp(9), cardP);
+        if (t.selected) c.drawRoundRect(card, dp(9), dp(9), selEdgeP);
+        else { edgeP.setAlpha(t == held ? 255 : 150); c.drawRoundRect(card, dp(9), dp(9), edgeP); }
+        int is = (int) (dp(40) * s);
+        if (t.app.icon != null) {
+            int top = -is / 2 - (int) (dp(9) * s);
+            t.app.icon.setBounds(-is / 2, top, is / 2, top + is);
+            t.app.icon.draw(c);
+        }
+        labelP.setTextSize(9.5f * s + 2f);
+        labelP.setColor(MainActivity.PALE);
+        String lab = t.app.label;
+        while (lab.length() > 3 && labelP.measureText(lab) > w2 - dp(8)) lab = lab.substring(0, lab.length() - 1);
+        if (lab.length() < t.app.label.length()) lab = lab.substring(0, Math.max(1, lab.length() - 1)) + "…";
+        c.drawText(lab, 0, h2 / 2f - dp(8) * s, labelP);
+        if (t.pinned) c.drawCircle(0, -h2 / 2f + dp(6), dp(3), pinP); // the pushpin
+        c.restore();
     }
 
     // ---------------- touch ----------------
@@ -256,7 +349,11 @@ public class BumpDeckView extends View {
         float cw = cardW(), ch = cardH();
         for (int i = tiles.size() - 1; i >= 0; i--) {
             Tile t = tiles.get(i);
-            if (Math.abs(x - t.x) < cw * 0.55f && Math.abs(y - t.y) < ch * 0.55f) return t;
+            if (t.pinned && Math.abs(x - t.x) < cw * 0.4f && Math.abs(y - t.y) < ch * 0.4f) return t;
+        }
+        for (int i = tiles.size() - 1; i >= 0; i--) {
+            Tile t = tiles.get(i);
+            if (!t.pinned && Math.abs(x - t.x) < cw * 0.55f && Math.abs(y - t.y) < ch * 0.55f) return t;
         }
         return null;
     }
@@ -268,37 +365,101 @@ public class BumpDeckView extends View {
                 downX = lastX = x; downY = lastY = y; downT = System.currentTimeMillis();
                 Tile t = hitTile(x, y);
                 if (t != null) {
+                    if (!t.selected) clearSelection();
                     held = t;
+                    groupDrag = t.selected && selectionSize() > 1;
                     t.arranging = false; t.vx = t.vy = 0; t.vang = 0;
                     grabDx = t.x - x; grabDy = t.y - y;
-                    tiles.remove(t); tiles.add(t); // bring to front
+                    if (groupDrag) {
+                        for (Tile g : tiles) if (g.selected && g != t) {
+                            g.arranging = false; g.vx = g.vy = 0; g.vang = 0;
+                            g.gx = g.x - t.x; g.gy = g.y - t.y;
+                        }
+                    } else if (!t.pinned) { tiles.remove(t); tiles.add(t); }
+                } else {
+                    selecting = true;
+                    selX0 = selX1 = x; selY0 = selY1 = y;
                 }
+                invalidate();
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
+                if (selecting) { selX1 = x; selY1 = y; invalidate(); return true; }
                 if (held != null) {
-                    held.x = x + grabDx; held.y = y + grabDy;
+                    float nx = x + grabDx, ny = y + grabDy;
                     held.vx = (x - lastX) * 0.9f; held.vy = (y - lastY) * 0.9f;
-                    held.vang = held.vx * 0.06f;
-                    held.ang += held.vang * 0.4f;
+                    if (held.pinned && !groupDrag) {
+                        // slide along the wall until pulled well below it
+                        held.x = nx;
+                        held.y = Math.max(dp(34), Math.min(horizon - dp(8), ny));
+                        if (ny > horizon + dp(28)) held.pinned = false;
+                    } else {
+                        float dx = nx - held.x, dy = ny - held.y;
+                        held.x = nx; held.y = Math.max(dp(30), ny);
+                        held.vang = held.vx * 0.06f;
+                        held.ang += held.vang * 0.4f;
+                        if (groupDrag) {
+                            for (Tile g : tiles) if (g.selected && g != held) {
+                                g.x += dx; g.y += dy;
+                            }
+                        }
+                    }
                 }
                 lastX = x; lastY = y;
+                invalidate();
                 return true;
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
+                if (selecting) {
+                    selecting = false;
+                    float rw = Math.abs(selX1 - selX0), rh = Math.abs(selY1 - selY0);
+                    if (rw > dp(24) && rh > dp(24)) {
+                        float lx = Math.min(selX0, selX1), rx = Math.max(selX0, selX1);
+                        float ty = Math.min(selY0, selY1), by = Math.max(selY0, selY1);
+                        clearSelection();
+                        for (Tile t : tiles) {
+                            if (!t.pinned && t.x >= lx && t.x <= rx && t.y >= ty && t.y <= by) t.selected = true;
+                        }
+                    } else {
+                        clearSelection(); // a tap on empty desk clears
+                    }
+                    invalidate();
+                    return true;
+                }
                 if (held != null) {
                     float moved = (float) Math.hypot(x - downX, y - downY);
                     long dt = System.currentTimeMillis() - downT;
                     Tile t = held; held = null;
-                    if (moved < dp(12) && dt < 300) {
+                    float cap = dp(30);
+                    float fvx = Math.max(-cap, Math.min(cap, t.vx * 1.6f));
+                    float fvy = Math.max(-cap, Math.min(cap, t.vy * 1.6f));
+                    if (groupDrag) {
+                        groupDrag = false;
+                        if (moved >= dp(12) || dt >= 300) {
+                            for (Tile g : tiles) if (g.selected) {
+                                g.vx = fvx * (0.85f + rng.nextFloat() * 0.3f);
+                                g.vy = fvy * (0.85f + rng.nextFloat() * 0.3f);
+                                g.vang = -4 + rng.nextFloat() * 8;
+                            }
+                            dirty = true;
+                        } else {
+                            host.launch(t.app);
+                            clearSelection();
+                        }
+                    } else if (moved < dp(12) && dt < 300) {
                         t.vx = t.vy = 0;
                         host.launch(t.app); // a clean tap is a launch, not a drag
+                    } else if (!t.pinned && t.y < horizon + dp(2)) {
+                        // dropped on the back wall: pin it
+                        t.pinned = true; t.ang = 0; t.vx = t.vy = t.vang = 0;
+                        t.y = Math.max(dp(34), Math.min(horizon - dp(8), t.y));
+                        dirty = true;
                     } else {
-                        float cap = dp(30);
-                        t.vx = Math.max(-cap, Math.min(cap, t.vx * 1.6f));
-                        t.vy = Math.max(-cap, Math.min(cap, t.vy * 1.6f));
+                        t.vx = fvx; t.vy = fvy;
+                        dirty = true;
                     }
+                    invalidate();
                 }
                 return true;
             }
