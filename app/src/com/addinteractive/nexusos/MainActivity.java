@@ -3,6 +3,12 @@ package com.addinteractive.nexusos;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.NotificationManager;
+import android.app.role.RoleManager;
+import android.appwidget.AppWidgetHost;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProviderInfo;
+import android.bluetooth.BluetoothAdapter;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -12,6 +18,8 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
@@ -26,6 +34,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.media.AudioManager;
+import android.net.Uri;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
@@ -55,6 +65,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.BufferedReader;
 import java.io.FileReader;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -163,7 +174,32 @@ import java.util.Random;
  *  installed-apps dock. The GL core + orbit ring retire (classes
  *  stay in the tree); 'core' toggles the reactor; HOLO's terminal
  *  slims to the standard strip and the old header block retires.
- *  And the whole app is PORTRAIT-LOCKED now (manifest), per Jeff. */
+ *  And the whole app is PORTRAIT-LOCKED now (manifest), per Jeff.
+ *  v0.14 TRUE LAUNCHER (Jeff: "a true android UI replacement,
+ *  enterprise grade system controls, side drawers that swipe from
+ *  left and right, changeable background — everything I can do with
+ *  the Motorola launcher, cinematic anime style"): the manifest
+ *  already carried MAIN+HOME+DEFAULT+LAUNCHER; 'home' now requests
+ *  the HOME role properly (RoleManager, settings fallback, result
+ *  confirmed from isRoleHeld). TWO EDGE DRAWERS, both swipe-opened
+ *  in every mode via 20dp EdgeStripView bands with breathing glow
+ *  hints that retire after first use: LEFT = NAV (the SYS drawer —
+ *  projector flicker, top→bottom row cascade, scanline sweep) and
+ *  RIGHT = CONTROL CENTER (its own signature: alpha strobe, magenta
+ *  leading-edge tear, right→left cascade, tiles popping ease-out-
+ *  back) carrying REAL controls only — brightness (system write
+ *  when granted, window otherwise, GRANT door), media/ring volume
+ *  (AudioManager), torch (system-confirmed), Wi-Fi/Bluetooth/
+ *  connectivity system panels, DND (real filter once policy access
+ *  is granted), auto-rotate (real Settings.System write or grant
+ *  door), plus doors to Settings, SET AS HOME, BACKGROUND and the
+ *  tray; every label re-read live. 'background' pins Jeff's own
+ *  picker image over the bundled worlds in all modes (persistable
+ *  URI, off-thread downsampled decode; 'world' yields while pinned).
+ *  Long-press in the index/search windows opens APP INFO /
+ *  UNINSTALL (real system flows). 'widget' best-effort hosts a real
+ *  Android widget in a floating panel behind total failure
+ *  isolation. Mode switches cut under a 200ms glitch-wipe. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -236,6 +272,34 @@ public class MainActivity extends Activity {
     private CameraManager camMgr;
     private String torchCamId = null;
     private boolean torchOn = false;
+    // ---- v0.14 TRUE LAUNCHER ----
+    // Two cinematic edge drawers: LEFT = NAV (the SYS drawer, reworked),
+    // RIGHT = CONTROL CENTER (new). Both open by edge swipe in EVERY
+    // mode via EdgeStripView bands; buttons remain as secondary openers.
+    private FrameLayout ccDrawer;            // right drawer shell
+    private boolean ccOpen = false;
+    private EdgeStripView edgeLeft, edgeRight;
+    private GlitchWipeView wipeView;         // mode-switch transition
+    private View drawerSweep;                // scanline sweep inside the NAV drawer
+    private View ccGlitchBar;                // leading-edge tear bar of the CONTROL CENTER
+    private final List<View> drawerRows = new ArrayList<>(); // NAV cascade rows
+    private final List<View> ccCascade = new ArrayList<>();  // CC cascade rows
+    private final List<View> ccTiles = new ArrayList<>();    // CC tiles (extra pop)
+    private TextView ccReadout, ccBrightLabel, ccGrantRow, ccStatus;
+    private SeekBar ccBright, ccVolMedia, ccVolRing;
+    private Button ccTorchBtn, ccWifiBtn, ccBtBtn, ccAirBtn, ccDndBtn, ccRotBtn;
+    private AudioManager audioMgr;
+    private AppEntry appMenuTarget = null;   // long-press app menu target
+    private static final int REQ_HOME_ROLE = 78;
+    private static final int REQ_BACKGROUND = 79;
+    // widget host (best-effort, fully failure-isolated — see openWidget)
+    private AppWidgetHost widgetHost = null;
+    private AppWidgetManager widgetMgr = null;
+    private static final int WIDGET_HOST_ID = 7117;
+    private static final int REQ_WIDGET_PICK = 80;
+    private static final int REQ_WIDGET_CONFIG = 81;
+    private int pendingWidgetId = -1;
+
     private List<AppEntry> apps = new ArrayList<>();
     private final List<TermWindow> popups = new ArrayList<>();
     private TermWindow searchWindow = null;
@@ -290,6 +354,7 @@ public class MainActivity extends Activity {
         buildUi();
         applyMode(false); // lay the persisted deck out before the boot log rolls
         bootSequence();
+        loadCustomBackground(); // v0.14: Jeff's backdrop, if one is pinned
         tickClock();
     }
 
@@ -438,6 +503,11 @@ public class MainActivity extends Activity {
         root.addView(trayPanel, tpp);
         initTorch();
 
+        // v0.14: mode-switch glitch-wipe overlay — above the decks and
+        // windows, below the scrim/drawers, never touchable.
+        wipeView = new GlitchWipeView(this);
+        root.addView(wipeView, new FrameLayout.LayoutParams(-1, -1));
+
         // top bar
         LinearLayout hud = new LinearLayout(this);
         hudBar = hud;
@@ -571,16 +641,25 @@ public class MainActivity extends Activity {
         inRow.addView(run);
         term.addView(inRow);
 
-        // Scrim + side drawer (slides in from the left)
+        // Scrim + side drawers. v0.14: ONE scrim serves both edge
+        // drawers — a tap on it closes whichever is open.
         scrim = new FrameLayout(this);
         scrim.setBackgroundColor(Color.argb(150, 0, 0, 0));
         scrim.setVisibility(View.GONE);
-        scrim.setOnClickListener(v -> toggleDrawer(false));
+        scrim.setOnClickListener(v -> { if (drawerOpen) toggleDrawer(false); if (ccOpen) closeControlCenter(); });
         root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
 
         drawer = buildDrawer();
         drawer.setTranslationX(-dp(280));
         root.addView(drawer, new FrameLayout.LayoutParams(dp(272), -1));
+
+        // v0.14 RIGHT DRAWER = CONTROL CENTER: glass panel parked off
+        // the right edge until its swipe (or a button) summons it.
+        ccDrawer = buildControlCenter();
+        ccDrawer.setTranslationX(dp(310));
+        ccDrawer.setVisibility(View.GONE);
+        FrameLayout.LayoutParams ccp = new FrameLayout.LayoutParams(dp(300), -1, Gravity.RIGHT);
+        root.addView(ccDrawer, ccp);
 
         // Right-edge pull tab
         TextView tab = tv("◀\nS\nY\nS", 11, CYAN, true);
@@ -616,6 +695,32 @@ public class MainActivity extends Activity {
         gsp.leftMargin = dp(14); gsp.topMargin = dp(14);
         root.addView(ghostSysBtn, gsp);
 
+        // v0.14 EDGE STRIPS: the topmost layer — thin (20dp) swipe
+        // bands on both screen edges, alive in EVERY mode (Ghost and
+        // Bump included). Each carries its breathing glow hint until
+        // its side has been swipe-opened once (persisted).
+        SharedPreferences ep = getSharedPreferences("nexusos", Context.MODE_PRIVATE);
+        edgeLeft = new EdgeStripView(this, EdgeStripView.SIDE_LEFT, new EdgeStripView.Listener() {
+            public void onSwipeOpen() {
+                markEdgeSeen(true);
+                if (ccOpen) closeControlCenter();
+                toggleDrawer(true);
+            }
+            public void onSwipeClose() { if (drawerOpen) toggleDrawer(false); }
+        });
+        edgeLeft.setHintSeen(ep.getBoolean("edge_left_seen", false));
+        root.addView(edgeLeft, new FrameLayout.LayoutParams(dp(20), -1, Gravity.LEFT | Gravity.TOP));
+        edgeRight = new EdgeStripView(this, EdgeStripView.SIDE_RIGHT, new EdgeStripView.Listener() {
+            public void onSwipeOpen() {
+                markEdgeSeen(false);
+                if (drawerOpen) toggleDrawer(false);
+                openControlCenter();
+            }
+            public void onSwipeClose() { if (ccOpen) closeControlCenter(); }
+        });
+        edgeRight.setHintSeen(ep.getBoolean("edge_right_seen", false));
+        root.addView(edgeRight, new FrameLayout.LayoutParams(dp(20), -1, Gravity.RIGHT | Gravity.TOP));
+
         // Edge swipe: left edge -> open, swipe left -> close.
         // Any other horizontal drag on the empty background spins the
         // holographic core (side effect only — touches are never consumed,
@@ -634,8 +739,13 @@ public class MainActivity extends Activity {
                 }
                 if (e.getAction() == MotionEvent.ACTION_UP) {
                     float dx = e.getX() - x0;
-                    if (x0 < dp(28) && dx > dp(60)) toggleDrawer(true);
+                    // v0.14: the EdgeStripView bands own these gestures
+                    // over the decks; this root path still covers any
+                    // touch the children didn't consume. Both sides now.
+                    if (x0 < dp(28) && dx > dp(60)) { if (ccOpen) closeControlCenter(); toggleDrawer(true); }
+                    else if (x0 > v.getWidth() - dp(28) && dx < -dp(60)) { if (drawerOpen) toggleDrawer(false); openControlCenter(); }
                     else if (drawerOpen && dx < -dp(60)) toggleDrawer(false);
+                    else if (ccOpen && dx > dp(60)) closeControlCenter();
                 }
                 return false;
             }
@@ -728,6 +838,8 @@ public class MainActivity extends Activity {
         else if (kind.equals("batt")) { winW = dp(320); winH = dp(320); } // ring gauge + history + readouts
         else if (kind.equals("mode")) { winW = dp(320); winH = dp(400); } // seven deck rows + descriptions
         else if (kind.equals("wheelpick")) { winW = dp(320); winH = dp(380); } // v0.13: HUD wheel app picker
+        else if (kind.equals("appmenu")) { winW = dp(300); winH = dp(252); } // v0.14: app info/uninstall menu
+        else if (kind.equals("widget")) { winW = dp(330); winH = dp(300); } // v0.14: hosted widget panel
         if (layerW > 0) winW = Math.min(winW, Math.max(dp(220), layerW - dp(16)));
         int left = dp(12) + (popSpawnCount % 3) * dp(26);
         int top = dp(76) + (popSpawnCount % 3) * dp(36);
@@ -881,6 +993,7 @@ public class MainActivity extends Activity {
     private void openTray() {
         if (trayOpen || trayPanel == null) return;
         if (drawerOpen) toggleDrawer(false);
+        closeControlCenter(); // v0.14: the tray and Control Center never share the screen
         if (ghostTermShown) hideGhostTerminal();
         trayOpen = true;
         refreshTray();
@@ -1074,6 +1187,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** v0.14: a thin cyan rule for the drawers — the Rainmeter skins'
+     *  section dividers, drawn between dot-and-label groups. */
+    private View drawerRule() {
+        View r = new View(this);
+        r.setBackgroundColor(Color.argb(90, 0, 229, 255));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        lp.topMargin = dp(7); lp.bottomMargin = dp(7);
+        r.setLayoutParams(lp);
+        return r;
+    }
+
     private FrameLayout buildDrawer() {
         FrameLayout d = new FrameLayout(this);
         d.setBackgroundColor(Color.argb(245, 1, 14, 17));
@@ -1081,8 +1205,12 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         d.addView(col);
-        col.addView(tv("╔ NEXUS CONTROL", 16, CYAN, true));
-        col.addView(tv("╚ system drawers v0.7.2", 11, DIM, true));
+        TextView dTitle = tv("╔ NEXUS CONTROL", 16, CYAN, true);
+        col.addView(dTitle); drawerRows.add(dTitle);
+        TextView dSub = tv("╚ nav drawer · left edge · v0.14", 11, DIM, true);
+        col.addView(dSub); drawerRows.add(dSub);
+        View rule0 = drawerRule(); col.addView(rule0); drawerRows.add(rule0);
+        addDrawerItem(col, "▸ CONTROL CENTER", v -> { toggleDrawer(false); openControlCenter(); });
         addDrawerItem(col, "▸ SYSTEM TRAY", v -> { toggleDrawer(false); openTray(); });
         addDrawerItem(col, "▸ MODE — SEVEN DECKS", v -> { toggleDrawer(false); spawnPopup("mode"); });
         addDrawerItem(col, "▸ APP INDEX", v -> { toggleDrawer(false); spawnPopup("index"); });
@@ -1090,23 +1218,27 @@ public class MainActivity extends Activity {
         addDrawerItem(col, "▸ MEMORY", v -> { toggleDrawer(false); spawnPopup("mem"); });
         addDrawerItem(col, "▸ BATTERY", v -> { toggleDrawer(false); spawnPopup("batt"); });
         addDrawerItem(col, "▸ NEXT WORLD", v -> { toggleDrawer(false); cycleWorld(); });
+        addDrawerItem(col, "▸ BACKGROUND IMAGE", v -> { toggleDrawer(false); openBackgroundPicker(); });
         addDrawerItem(col, "▸ TERMINAL", v -> { toggleDrawer(false); if (mode == MODE_GHOST) showGhostTerminal(); else termIn.requestFocus(); });
+        View rule1 = drawerRule(); col.addView(rule1); drawerRows.add(rule1);
         addDrawerItem(col, "▸ ANDROID SETTINGS", v -> startActivity(new Intent(Settings.ACTION_SETTINGS)));
         addDrawerItem(col, "▸ DISPLAY SETTINGS", v -> startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS)));
         addDrawerItem(col, "▸ WIFI SETTINGS", v -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)));
-        addDrawerItem(col, "▸ SET AS HOME APP", v -> {
-            Intent i = new Intent(Settings.ACTION_HOME_SETTINGS);
-            try { startActivity(i); } catch (Exception ex) { print("open Settings > Apps > Default apps > Home to pick Nexus OS"); }
-        });
+        addDrawerItem(col, "▸ SET AS HOME", v -> { toggleDrawer(false); requestHomeRole(); });
         TextView fav = tv("\n— QUICK LAUNCH —", 11, GREEN, true);
-        col.addView(fav);
+        col.addView(fav); drawerRows.add(fav);
         String[] quick = {"Phone", "Messages", "Camera", "Chrome", "Gmail", "Maps", "Photos", "Clock"};
         for (String name : quick) {
             AppEntry hit = findApp(name);
             if (hit != null) addDrawerItem(col, "  " + hit.label, v -> { toggleDrawer(false); launch(hit); });
         }
-        TextView foot = tv("\nswipe from the left edge\nor tap ☰ SYS to close", 10, DIM, true);
-        col.addView(foot);
+        TextView foot = tv("\nswipe from either edge —\nleft NAV · right CONTROL", 10, DIM, true);
+        col.addView(foot); drawerRows.add(foot);
+        // v0.14: the scanline sweep that runs down the panel on open
+        drawerSweep = new View(this);
+        drawerSweep.setBackgroundColor(Color.argb(170, 0, 229, 255));
+        drawerSweep.setAlpha(0f);
+        d.addView(drawerSweep, new FrameLayout.LayoutParams(-1, dp(2)));
         return d;
     }
 
@@ -1115,22 +1247,494 @@ public class MainActivity extends Activity {
         t.setPadding(0, dp(11), 0, dp(11));
         t.setOnClickListener(fn);
         col.addView(t);
+        drawerRows.add(t);
     }
 
     /** HUD deck TRAY link: the tray toggle without the terminal. */
     void hudToggleTray() { if (trayOpen) closeTray(); else openTray(); }
 
+    /** v0.14: one scrim, two drawers — visible while either is open. */
+    private void updateScrim() {
+        if (scrim != null) scrim.setVisibility((drawerOpen || ccOpen) ? View.VISIBLE : View.GONE);
+    }
+
+    /** v0.14: an edge hint retires the first time its side is opened by
+     *  an actual swipe (button opens don't count — the gesture is what
+     *  was learned). Persisted, so the glow never nags twice. */
+    private void markEdgeSeen(boolean left) {
+        try {
+            getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit()
+                .putBoolean(left ? "edge_left_seen" : "edge_right_seen", true).apply();
+        } catch (Exception ex) { /* hint just stays armed */ }
+        if (left && edgeLeft != null) edgeLeft.setHintSeen(true);
+        if (!left && edgeRight != null) edgeRight.setHintSeen(true);
+    }
+
     void toggleDrawer(boolean open) {
-        if (open) closeTray(); // v0.7.2: tray and drawer never share the screen
+        if (open) { closeTray(); closeControlCenter(); } // v0.7.2+: one surface at a time
         drawerOpen = open;
-        scrim.setVisibility(open ? View.VISIBLE : View.GONE);
-        drawer.animate().translationX(open ? 0 : -dp(280)).setDuration(320)
-            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        updateScrim();
+        if (open) animateDrawerIn();
+        else {
+            drawer.animate().translationX(-dp(280)).setDuration(240)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator()).start();
+        }
         // the GHOST floating SYS yields to the drawer it summoned
         if (ghostSysBtn != null) {
             ghostSysBtn.setVisibility(!open && mode == MODE_GHOST ? View.VISIBLE : View.GONE);
         }
     }
+
+    /** v0.14 NAV drawer opening signature (from the Rainmeter skins):
+     *  the panel slides in under a projector-flicker strobe, its rows
+     *  cascade top→bottom with a slight left drift, and a scanline
+     *  sweep runs down the glass. Close stays a clean fast slide. */
+    private void animateDrawerIn() {
+        drawer.animate().translationX(0).setDuration(340)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        final int[] steps = { 30, 90, 150, 210, 280 };
+        final float[] alphas = { 0.5f, 0.2f, 0.85f, 0.45f, 1f };
+        for (int i = 0; i < steps.length; i++) {
+            final float a = alphas[i];
+            handler.postDelayed(() -> { if (drawerOpen && drawer != null) drawer.setAlpha(a); }, steps[i]);
+        }
+        handler.postDelayed(() -> { if (drawer != null) drawer.setAlpha(1f); }, 340);
+        for (int i = 0; i < drawerRows.size(); i++) {
+            final View row = drawerRows.get(i);
+            row.animate().cancel();
+            row.setAlpha(0f);
+            row.setTranslationX(-dp(26));
+            row.animate().alpha(1f).translationX(0f).setStartDelay(50L + i * 32L)
+                .setDuration(210)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
+        if (drawerSweep != null) {
+            drawer.post(() -> {
+                if (drawerSweep == null || drawer == null) return;
+                drawerSweep.animate().cancel();
+                drawerSweep.setTranslationY(0f);
+                drawerSweep.setAlpha(0.9f);
+                drawerSweep.animate().translationY(Math.max(0, drawer.getHeight() - dp(2)))
+                    .setDuration(620)
+                    .setInterpolator(new android.view.animation.LinearInterpolator())
+                    .withEndAction(() -> { if (drawerSweep != null) drawerSweep.setAlpha(0f); })
+                    .start();
+            });
+        }
+    }
+
+    // ---------- v0.14 CONTROL CENTER (right edge drawer) ----------
+    /** Enterprise-grade quick controls, ALL REAL: a control either
+     *  drives the device (torch, brightness, volume, DND and
+     *  auto-rotate where the system grants write access) or deep-links
+     *  to the genuine system panel for it (Wi-Fi / Bluetooth /
+     *  connectivity panels). Tile labels are re-read from the system
+     *  every refresh — nothing shows a state it didn't measure. */
+    private FrameLayout buildControlCenter() {
+        FrameLayout d = new FrameLayout(this);
+        d.setBackgroundColor(Color.argb(242, 2, 13, 18));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(16), dp(22), dp(16), dp(16));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(col);
+        d.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        // leading-edge glitch-tear bar (flashes while the panel lands)
+        ccGlitchBar = new View(this);
+        ccGlitchBar.setBackgroundColor(MAGENTA);
+        ccGlitchBar.setAlpha(0f);
+        d.addView(ccGlitchBar, new FrameLayout.LayoutParams(dp(3), -1, Gravity.LEFT));
+
+        TextView title = tv("╔ CONTROL CENTER", 16, CYAN, true);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        col.addView(title); ccCascade.add(title);
+        TextView sub = tv("╚ right edge · real controls only", 11, DIM, true);
+        col.addView(sub); ccCascade.add(sub);
+        ccReadout = tv("BATT — · WIFI — · RAM —", 10.5f, PALE, true);
+        ccReadout.setPadding(0, dp(8), 0, 0);
+        col.addView(ccReadout); ccCascade.add(ccReadout);
+        View r0 = drawerRule(); col.addView(r0); ccCascade.add(r0);
+
+        TextView bl = tv("BRIGHTNESS", 9.5f, DIM, true);
+        col.addView(bl); ccCascade.add(bl);
+        ccBrightLabel = tv("", 10, CYAN, true);
+        col.addView(ccBrightLabel); ccCascade.add(ccBrightLabel);
+        ccBright = new SeekBar(this);
+        ccBright.setMax(255);
+        styleSeek(ccBright);
+        ccBright.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                if (Settings.System.canWrite(MainActivity.this)) {
+                    try {
+                        Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                        Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, Math.max(1, progress));
+                        ccBrightLabel.setText("SYSTEM BRIGHTNESS · " + Math.round(progress * 100f / 255f) + "%");
+                        setCcStatus("brightness ▸ system level set to " + Math.round(progress * 100f / 255f) + "%");
+                    } catch (Exception ex) { setCcStatus("brightness: system write failed — " + ex.getMessage()); }
+                } else {
+                    float b = 0.03f + (progress / 255f) * 0.97f;
+                    try {
+                        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        lp.screenBrightness = b;
+                        getWindow().setAttributes(lp);
+                        ccBrightLabel.setText("WINDOW BRIGHTNESS · " + Math.round(b * 100) + "% · system grant off");
+                        setCcStatus("brightness ▸ this window only — tap GRANT below for system-wide");
+                    } catch (Exception ex) { setCcStatus("brightness: could not set the window brightness"); }
+                }
+            }
+            public void onStartTrackingTouch(SeekBar sb) { }
+            public void onStopTrackingTouch(SeekBar sb) { }
+        });
+        col.addView(ccBright); ccCascade.add(ccBright);
+        ccGrantRow = tv("▸ GRANT SYSTEM-WIDE BRIGHTNESS", 11, MAGENTA, true);
+        ccGrantRow.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        ccGrantRow.setPadding(0, dp(6), 0, dp(2));
+        ccGrantRow.setOnClickListener(v -> {
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+                setCcStatus("grant 'modify system settings' to Nexus OS, then this slider drives the whole device");
+            } catch (Exception ex) { setCcStatus("grant screen unavailable on this device"); }
+        });
+        col.addView(ccGrantRow); ccCascade.add(ccGrantRow);
+
+        try { audioMgr = (AudioManager) getSystemService(Context.AUDIO_SERVICE); } catch (Exception ex) { audioMgr = null; }
+        TextView vm = tv("MEDIA VOLUME", 9.5f, DIM, true);
+        LinearLayout.LayoutParams vmlp = new LinearLayout.LayoutParams(-1, -2); vmlp.topMargin = dp(10);
+        col.addView(vm, vmlp); ccCascade.add(vm);
+        ccVolMedia = new SeekBar(this);
+        styleSeek(ccVolMedia);
+        if (audioMgr != null) ccVolMedia.setMax(audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        ccVolMedia.setOnSeekBarChangeListener(volListener(AudioManager.STREAM_MUSIC, "media"));
+        col.addView(ccVolMedia); ccCascade.add(ccVolMedia);
+        TextView vr = tv("RING VOLUME", 9.5f, DIM, true);
+        col.addView(vr); ccCascade.add(vr);
+        ccVolRing = new SeekBar(this);
+        styleSeek(ccVolRing);
+        if (audioMgr != null) ccVolRing.setMax(audioMgr.getStreamMaxVolume(AudioManager.STREAM_RING));
+        ccVolRing.setOnSeekBarChangeListener(volListener(AudioManager.STREAM_RING, "ring"));
+        col.addView(ccVolRing); ccCascade.add(ccVolRing);
+
+        View r1 = drawerRule(); col.addView(r1); ccCascade.add(r1);
+        TextView sw = tv("SWITCHES — STATE READ LIVE FROM THE SYSTEM", 9.5f, DIM, true);
+        col.addView(sw); ccCascade.add(sw);
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(2);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, -2);
+        glp.topMargin = dp(6);
+        col.addView(grid, glp); ccCascade.add(grid);
+        ccTorchBtn = ccTile(grid, "TORCH · —", v -> { toggleTorch(); handler.postDelayed(() -> refreshControlCenter(false), 180); });
+        ccWifiBtn = ccTile(grid, "WIFI · —", v -> {
+            closeControlCenter();
+            try {
+                if (Build.VERSION.SDK_INT >= 29) startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+                else startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+            } catch (Exception ex) {
+                try { startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)); }
+                catch (Exception ex2) { print("control: Wi-Fi panel unavailable on this device"); }
+            }
+        });
+        ccBtBtn = ccTile(grid, "BLUETOOTH · —", v -> {
+            closeControlCenter();
+            // note: Settings.Panel has no Bluetooth action (Wi-Fi /
+            // Internet / NFC / Volume only) — the real Bluetooth
+            // settings screen is the honest route.
+            try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
+            catch (Exception ex) { print("control: Bluetooth settings unavailable on this device"); }
+        });
+        ccAirBtn = ccTile(grid, "AIRPLANE · —", v -> {
+            closeControlCenter();
+            try {
+                // the connectivity panel carries the real airplane toggle
+                if (Build.VERSION.SDK_INT >= 29) startActivity(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
+                else startActivity(new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS));
+            } catch (Exception ex) {
+                try { startActivity(new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)); }
+                catch (Exception ex2) { print("control: airplane settings unavailable on this device"); }
+            }
+        });
+        ccDndBtn = ccTile(grid, "DO NOT DISTURB · —", v -> toggleDnd());
+        ccRotBtn = ccTile(grid, "AUTO-ROTATE · —", v -> toggleAutoRotate());
+
+        View r2 = drawerRule(); col.addView(r2); ccCascade.add(r2);
+        TextView dr = tv("DOORS", 9.5f, DIM, true);
+        col.addView(dr); ccCascade.add(dr);
+        ccDoor(col, "▸ SETTINGS", v -> { closeControlCenter(); startActivity(new Intent(Settings.ACTION_SETTINGS)); });
+        ccDoor(col, "▸ SET AS HOME", v -> { closeControlCenter(); requestHomeRole(); });
+        ccDoor(col, "▸ BACKGROUND IMAGE", v -> { closeControlCenter(); openBackgroundPicker(); });
+        ccDoor(col, "▸ SYSTEM TRAY", v -> { closeControlCenter(); openTray(); });
+        ccDoor(col, "▸ NAV DRAWER", v -> { closeControlCenter(); toggleDrawer(true); });
+        ccDoor(col, "▸ TERMINAL", v -> { closeControlCenter(); if (mode == MODE_GHOST) showGhostTerminal(); else termIn.requestFocus(); });
+
+        ccStatus = tv("every switch reads the device before it speaks", 9.5f, DIM, true);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
+        stlp.topMargin = dp(10);
+        col.addView(ccStatus, stlp); ccCascade.add(ccStatus);
+        return d;
+    }
+
+    private void styleSeek(SeekBar sb) {
+        try {
+            sb.setProgressTintList(ColorStateList.valueOf(CYAN));
+            sb.setThumbTintList(ColorStateList.valueOf(MAGENTA));
+        } catch (Exception ex) { /* default chrome on odd OEM builds */ }
+    }
+
+    private SeekBar.OnSeekBarChangeListener volListener(final int stream, final String name) {
+        return new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser || audioMgr == null) return;
+                try {
+                    audioMgr.setStreamVolume(stream, progress, 0);
+                    setCcStatus(name + " volume ▸ " + progress + "/" + audioMgr.getStreamMaxVolume(stream) + " — set on the device");
+                } catch (Exception ex) { setCcStatus(name + " volume: set failed — " + ex.getMessage()); }
+            }
+            public void onStartTrackingTouch(SeekBar sb) { }
+            public void onStopTrackingTouch(SeekBar sb) { }
+        };
+    }
+
+    private Button ccTile(GridLayout grid, String label, View.OnClickListener fn) {
+        Button b = new Button(this);
+        b.setText(label); b.setTextSize(10.5f); b.setTextColor(PALE);
+        b.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        b.setBackgroundColor(Color.argb(150, 1, 24, 30));
+        b.setPadding(dp(4), dp(9), dp(4), dp(9));
+        b.setOnClickListener(fn);
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+        lp.width = 0; lp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        grid.addView(b, lp);
+        ccTiles.add(b);
+        return b;
+    }
+
+    private void ccDoor(LinearLayout col, String label, View.OnClickListener fn) {
+        TextView t = tv(label, 13.5f, PALE, true);
+        t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        t.setPadding(0, dp(10), 0, dp(10));
+        t.setOnClickListener(fn);
+        col.addView(t);
+        ccCascade.add(t);
+    }
+
+    private void setCcStatus(String s) { if (ccStatus != null) ccStatus.setText(s); }
+
+    /** Open the CONTROL CENTER with its own signature (distinct from
+     *  NAV): the glass slides in from the right under an alpha strobe,
+     *  a magenta tear bar flashes at its leading edge, the sections
+     *  cascade right→left, and the switch tiles pop in with an
+     *  ease-out-back scale. Mutually exclusive with NAV / tray /
+     *  Ghost terminal. */
+    void openControlCenter() {
+        if (ccOpen || ccDrawer == null) return;
+        closeTray();
+        if (drawerOpen) toggleDrawer(false);
+        if (ghostTermShown) hideGhostTerminal();
+        ccOpen = true;
+        refreshControlCenter(true);
+        updateScrim();
+        ccDrawer.setVisibility(View.VISIBLE);
+        ccDrawer.animate().cancel();
+        ccDrawer.setTranslationX(dp(310));
+        ccDrawer.animate().translationX(0).setDuration(300)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        final int[] steps = { 40, 100, 160, 230 };
+        final float[] alphas = { 0.45f, 0.9f, 0.3f, 1f };
+        for (int i = 0; i < steps.length; i++) {
+            final float a = alphas[i];
+            handler.postDelayed(() -> { if (ccOpen && ccDrawer != null) ccDrawer.setAlpha(a); }, steps[i]);
+        }
+        handler.postDelayed(() -> { if (ccDrawer != null) ccDrawer.setAlpha(1f); }, 300);
+        if (ccGlitchBar != null) {
+            ccGlitchBar.animate().cancel();
+            ccGlitchBar.setAlpha(1f);
+            ccGlitchBar.animate().alpha(0f).setStartDelay(70).setDuration(240).start();
+        }
+        for (int i = 0; i < ccCascade.size(); i++) {
+            final View row = ccCascade.get(i);
+            row.animate().cancel();
+            row.setAlpha(0f);
+            row.setTranslationX(dp(26));
+            row.animate().alpha(1f).translationX(0f).setStartDelay(40L + i * 26L)
+                .setDuration(190)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
+        for (int i = 0; i < ccTiles.size(); i++) {
+            final View tile = ccTiles.get(i);
+            tile.animate().cancel();
+            tile.setScaleX(0.55f); tile.setScaleY(0.55f);
+            tile.animate().scaleX(1f).scaleY(1f).setStartDelay(130L + i * 45L)
+                .setDuration(280)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(1.6f)).start();
+        }
+        print("control center ▸ open — swipe back to the right edge, tap the scrim, or Back puts it away");
+    }
+
+    void closeControlCenter() {
+        if (!ccOpen) return;
+        ccOpen = false;
+        updateScrim();
+        if (ccDrawer != null) {
+            ccDrawer.animate().translationX(dp(310)).setDuration(200)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(() -> {
+                    if (!ccOpen && ccDrawer != null) ccDrawer.setVisibility(View.GONE);
+                }).start();
+        }
+    }
+
+    /** Re-read every control's REAL state. full=true also re-seats the
+     *  sliders (open time); the 1s tick calls full=false so it never
+     *  fights a finger mid-drag. */
+    private void refreshControlCenter(boolean full) {
+        if (ccDrawer == null) return;
+        // readout header — same real sources as the tray gauges
+        int pct = batteryPct();
+        boolean chg = batteryCharging(batteryIntent());
+        long[] ram = ramBytes();
+        int ramPct = (ram[0] > 0 && ram[1] >= 0) ? Math.round((1f - (float) ram[1] / (float) ram[0]) * 100f) : -1;
+        String wTxt = "—";
+        WifiManager wm = wifiMgrLazy();
+        if (wm != null) {
+            try {
+                if (!wm.isWifiEnabled()) wTxt = "OFF";
+                else {
+                    android.net.wifi.WifiInfo wi = wm.getConnectionInfo();
+                    if (wi != null && wi.getNetworkId() != -1) {
+                        String ssid = currentSsid();
+                        wTxt = (ssid != null ? ssid : "LINKED") + " " + wi.getRssi() + "dBm";
+                    } else wTxt = "ON";
+                }
+            } catch (Exception ex) { wTxt = "GATED"; }
+        }
+        if (ccReadout != null) {
+            ccReadout.setText("BATT " + (pct < 0 ? "—" : pct + "%" + (chg ? " ⚡" : ""))
+                + " · WIFI " + wTxt + " · RAM " + (ramPct < 0 ? "—" : ramPct + "% USED"));
+        }
+        boolean canWrite = false;
+        try { canWrite = Settings.System.canWrite(this); } catch (Exception ex) { /* stays false */ }
+        if (full) {
+            if (ccBright != null) {
+                if (canWrite) {
+                    int v = 128;
+                    try { v = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS); }
+                    catch (Exception ex) { /* default mid */ }
+                    ccBright.setProgress(Math.max(0, Math.min(255, v)));
+                } else {
+                    float cur = -1f;
+                    try { cur = getWindow().getAttributes().screenBrightness; } catch (Exception ex) { /* fall through */ }
+                    if (cur < 0f) {
+                        try { cur = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS) / 255f; }
+                        catch (Exception ex) { cur = 0.7f; }
+                    }
+                    ccBright.setProgress(Math.max(0, Math.min(255, Math.round(cur * 255f))));
+                }
+            }
+            if (audioMgr != null) {
+                if (ccVolMedia != null) ccVolMedia.setProgress(audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC));
+                if (ccVolRing != null) ccVolRing.setProgress(audioMgr.getStreamVolume(AudioManager.STREAM_RING));
+            }
+        }
+        if (ccBrightLabel != null) {
+            ccBrightLabel.setText(canWrite ? "SYSTEM BRIGHTNESS" : "WINDOW BRIGHTNESS · system grant off (slider still works here)");
+        }
+        if (ccGrantRow != null) ccGrantRow.setVisibility(canWrite ? View.GONE : View.VISIBLE);
+        if (ccTorchBtn != null) ccTorchBtn.setText(torchCamId == null ? "TORCH · N/A" : torchOn ? "TORCH · ON" : "TORCH · OFF");
+        if (ccWifiBtn != null) ccWifiBtn.setText("WIFI · " + wTxt);
+        if (ccBtBtn != null) {
+            String bt = "—";
+            try {
+                BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+                if (ba != null) bt = ba.getState() == BluetoothAdapter.STATE_ON ? "ON"
+                    : ba.getState() == BluetoothAdapter.STATE_OFF ? "OFF" : "…";
+            } catch (Exception ex) { bt = "—"; }
+            ccBtBtn.setText("BLUETOOTH · " + bt);
+        }
+        if (ccAirBtn != null) {
+            String air = "—";
+            try { air = Settings.Global.getInt(getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) == 1 ? "ON" : "OFF"; }
+            catch (Exception ex) { /* stays — */ }
+            ccAirBtn.setText("AIRPLANE · " + air);
+        }
+        if (ccDndBtn != null) {
+            String dnd = "—";
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    if (!nm.isNotificationPolicyAccessGranted()) dnd = "GRANT";
+                    else {
+                        int f = nm.getCurrentInterruptionFilter();
+                        dnd = f == NotificationManager.INTERRUPTION_FILTER_ALL ? "OFF"
+                            : f == NotificationManager.INTERRUPTION_FILTER_NONE ? "ON" : "PARTIAL";
+                    }
+                }
+            } catch (Exception ex) { /* stays — */ }
+            ccDndBtn.setText("DO NOT DISTURB · " + dnd);
+        }
+        if (ccRotBtn != null) {
+            String rot = "—";
+            try { rot = Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 1) == 1 ? "AUTO" : "LOCKED"; }
+            catch (Exception ex) { /* stays — */ }
+            ccRotBtn.setText("AUTO-ROTATE · " + rot);
+        }
+    }
+
+    /** DND tile: without policy access the tile is a door to the grant
+     *  screen; with it, the tile flips the REAL interruption filter. */
+    private void toggleDnd() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) { setCcStatus("dnd: notification service unavailable"); return; }
+            if (!nm.isNotificationPolicyAccessGranted()) {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                setCcStatus("dnd ▸ grant Nexus OS notification-policy access, then this tile flips the real filter");
+                print("control: DND needs notification-policy access — opened the grant screen. Nothing was toggled.");
+                return;
+            }
+            int cur = nm.getCurrentInterruptionFilter();
+            int next = cur == NotificationManager.INTERRUPTION_FILTER_ALL
+                ? NotificationManager.INTERRUPTION_FILTER_NONE : NotificationManager.INTERRUPTION_FILTER_ALL;
+            nm.setInterruptionFilter(next);
+            setCcStatus("dnd ▸ " + (next == NotificationManager.INTERRUPTION_FILTER_NONE ? "ON — total silence" : "OFF — all notifications through"));
+            print("control: do not disturb " + (next == NotificationManager.INTERRUPTION_FILTER_NONE ? "ON" : "OFF") + " (real filter set)");
+            refreshControlCenter(false);
+        } catch (Exception ex) {
+            setCcStatus("dnd: could not switch — " + ex.getMessage());
+            print("control: DND switch failed — " + ex.getMessage());
+        }
+    }
+
+    /** Auto-rotate tile: a real Settings.System write when the modify-
+     *  settings grant exists; otherwise a door to that grant screen. */
+    private void toggleAutoRotate() {
+        boolean canWrite = false;
+        try { canWrite = Settings.System.canWrite(this); } catch (Exception ex) { /* stays false */ }
+        if (!canWrite) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + getPackageName())));
+                setCcStatus("rotate ▸ grant 'modify system settings' and this tile flips the real rotation lock");
+            } catch (Exception ex) { setCcStatus("rotate: grant screen unavailable on this device"); }
+            print("control: auto-rotate write needs the modify-settings grant — opened its screen. Nothing was changed.");
+            return;
+        }
+        try {
+            int cur = Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 1);
+            int next = cur == 1 ? 0 : 1;
+            Settings.System.putInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, next);
+            setCcStatus("rotate ▸ " + (next == 1 ? "AUTO" : "LOCKED") + " — written to the system setting");
+            print("control: auto-rotate " + (next == 1 ? "AUTO" : "LOCKED") + " (real system write)");
+            refreshControlCenter(false);
+        } catch (Exception ex) {
+            setCcStatus("rotate: write failed — " + ex.getMessage());
+            print("control: auto-rotate write failed — " + ex.getMessage());
+        }
+    }
+
+    /** HUD deck CONTROL link bridge (same pattern as hudToggleTray). */
+    void hudToggleControl() { if (ccOpen) closeControlCenter(); else openControlCenter(); }
 
     private AppEntry findApp(String query) {
         String q = query.toLowerCase(Locale.US).trim();
@@ -1185,6 +1789,9 @@ public class MainActivity extends Activity {
             || low.equals("core")
             || low.equals("wheel") || low.startsWith("wheel ")
             || low.equals("mode") || low.startsWith("mode ")
+            || low.equals("home") || low.equals("control") || low.equals("cc")
+            || low.equals("background") || low.startsWith("background ")
+            || low.equals("widget") || low.startsWith("widget ")
             || low.equals("tray")
             || low.equals("mem") || low.equals("memory") || low.equals("batt")
             || low.equals("pop") || low.startsWith("pop ");
@@ -1214,6 +1821,208 @@ public class MainActivity extends Activity {
             startActivity(i);
             print("exec ▸ " + e.label);
         } catch (Exception ex) { print("ERR: cannot launch " + e.label); }
+    }
+
+    // ---------- v0.14 TRUE HOME ROLE ----------
+    /** Ask Android for the HOME role the proper way: RoleManager's
+     *  ROLE_HOME request intent on API 29+ (the system shows its own
+     *  chooser — we report that honestly), falling back to the
+     *  HOME_SETTINGS screen on older builds or if the role API is
+     *  unavailable. The result is confirmed from isRoleHeld when the
+     *  request returns, never assumed. */
+    void requestHomeRole() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager rm = (RoleManager) getSystemService(Context.ROLE_SERVICE);
+                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                    if (rm.isRoleHeld(RoleManager.ROLE_HOME)) {
+                        print("home ▸ Nexus OS already holds the HOME role — it IS the home app.");
+                        return;
+                    }
+                    print("home ▸ asking Android for the HOME role — the system chooser decides; pick NEXUS OS there.");
+                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_HOME), REQ_HOME_ROLE);
+                    return;
+                }
+            }
+        } catch (Exception ex) { /* fall through to the settings route */ }
+        try {
+            startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));
+            print("home ▸ opened Settings ▸ Default home app — pick NEXUS OS there.");
+        } catch (Exception ex) {
+            print("home ▸ open Settings > Apps > Default apps > Home app and pick Nexus OS.");
+        }
+    }
+
+    private boolean homeRoleHeld() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                RoleManager rm = (RoleManager) getSystemService(Context.ROLE_SERVICE);
+                return rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME) && rm.isRoleHeld(RoleManager.ROLE_HOME);
+            }
+        } catch (Exception ex) { /* report not-held */ }
+        return false;
+    }
+
+    // ---------- v0.14 CUSTOM BACKGROUND ----------
+    /** Open the system image picker for a new backdrop (persistable
+     *  URI grant, same pattern as the Bump Desk wall pictures). */
+    void openBackgroundPicker() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType("image/*");
+        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(pick, REQ_BACKGROUND);
+            print("background ▸ pick an image — it becomes the backdrop in every mode, over the bundled scenes. 'background clear' brings the worlds back.");
+        } catch (Exception ex) {
+            print("background ▸ no image picker available on this device.");
+        }
+    }
+
+    void clearBackground() {
+        try { getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().remove("custom_bg_uri").apply(); }
+        catch (Exception ex) { /* the visual clear below still lands */ }
+        if (worldView != null) worldView.clearCustomBitmap();
+        print("background ▸ custom image cleared — the bundled worlds are back ('world' cycles them).");
+    }
+
+    /** Load the persisted custom background (if any): bounds-first,
+     *  downsampled to ~1440px on the long edge, decoded OFF the UI
+     *  thread (the wall-picture pattern), then handed to WorldView. */
+    private void loadCustomBackground() {
+        final String uriStr;
+        try { uriStr = getSharedPreferences("nexusos", Context.MODE_PRIVATE).getString("custom_bg_uri", null); }
+        catch (Exception ex) { return; }
+        if (uriStr == null || worldView == null) return;
+        final Uri uri = Uri.parse(uriStr);
+        new Thread(() -> {
+            Bitmap bmp = null;
+            try {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                InputStream in = getContentResolver().openInputStream(uri);
+                if (in != null) { BitmapFactory.decodeStream(in, null, bounds); in.close(); }
+                int sample = 1;
+                int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+                while (maxDim / sample > 1440) sample *= 2;
+                BitmapFactory.Options opt = new BitmapFactory.Options();
+                opt.inSampleSize = sample;
+                opt.inPreferredConfig = Bitmap.Config.RGB_565;
+                in = getContentResolver().openInputStream(uri);
+                if (in != null) { bmp = BitmapFactory.decodeStream(in, null, opt); in.close(); }
+            } catch (Exception ex) { bmp = null; }
+            final Bitmap ready = bmp;
+            handler.post(() -> {
+                if (ready != null && worldView != null) {
+                    worldView.setCustomBitmap(ready);
+                    print("background ▸ custom image live — pinned over the bundled scenes in every mode.");
+                } else {
+                    print("background ▸ the saved image could not be read (grant revoked or file gone) — bundled scenes stand. 'background' picks a fresh one.");
+                }
+            });
+        }).start();
+    }
+
+    // ---------- v0.14 APP MENU (long-press in index / search) ----------
+    void openAppMenu(AppEntry e) {
+        if (e == null) return;
+        appMenuTarget = e;
+        spawnPopup("appmenu");
+    }
+
+    AppEntry appMenuTarget() { return appMenuTarget; }
+
+    /** APP INFO: Android's real per-app details screen. */
+    void openAppInfo(AppEntry e) {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + e.comp.getPackageName()));
+            startActivity(i);
+            print("app info ▸ " + e.label + " — Android's app-details screen (permissions, storage, defaults live there)");
+        } catch (Exception ex) { print("app info ▸ could not open the details screen for " + e.label); }
+    }
+
+    /** UNINSTALL: the system uninstaller — Android shows its own
+     *  confirmation; we never remove anything silently. */
+    void openAppUninstall(AppEntry e) {
+        try {
+            Intent i = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + e.comp.getPackageName()));
+            startActivity(i);
+            print("uninstall ▸ handed " + e.label + " to the system uninstaller — Android asks you to confirm");
+        } catch (Exception ex) { print("uninstall ▸ the system uninstaller is unavailable for " + e.label); }
+    }
+
+    // ---------- v0.14 WIDGET HOST (best-effort, isolated) ----------
+    /** Everything widget-shaped lives behind try/catch(Throwable):
+     *  a device without host support degrades to terminal messages
+     *  and can never take the launcher down with it. */
+    private AppWidgetHost widgetHostLazy() {
+        if (widgetHost == null) {
+            widgetHost = new AppWidgetHost(this, WIDGET_HOST_ID);
+            widgetMgr = AppWidgetManager.getInstance(this);
+        }
+        return widgetHost;
+    }
+
+    void openWidget() {
+        try {
+            for (TermWindow w : popups) {
+                if (w.kind().equals("widget")) { print("widget ▸ its panel is already open."); return; }
+            }
+            int saved = -1;
+            try { saved = getSharedPreferences("nexusos", Context.MODE_PRIVATE).getInt("widget_id", -1); }
+            catch (Exception ex) { /* treated as none saved */ }
+            if (saved > 0) { spawnPopup("widget"); return; }
+            AppWidgetHost h = widgetHostLazy();
+            pendingWidgetId = h.allocateAppWidgetId();
+            Intent pick = new Intent(AppWidgetManager.ACTION_APPWIDGET_PICK);
+            pick.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId);
+            startActivityForResult(pick, REQ_WIDGET_PICK);
+            print("widget ▸ pick a widget in the system picker — it will live in a floating panel here, and stay across restarts.");
+        } catch (Throwable t) {
+            print("widget ▸ the widget host could not start on this device (" + t.getMessage() + ") — everything else is unaffected.");
+        }
+    }
+
+    void resetWidget() {
+        try {
+            int saved = getSharedPreferences("nexusos", Context.MODE_PRIVATE).getInt("widget_id", -1);
+            if (saved > 0 && widgetHost != null) {
+                try { widgetHost.deleteAppWidgetId(saved); } catch (Throwable t) { /* id already gone */ }
+            }
+            getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().remove("widget_id").apply();
+            print("widget ▸ hosted widget released — 'widget' picks a fresh one.");
+        } catch (Throwable t) {
+            print("widget ▸ reset failed (" + t.getMessage() + ") — nothing else is affected.");
+        }
+    }
+
+    /** The hosted view for the widget TermWindow, or null (the window
+     *  then shows its honest fallback note). */
+    View widgetHostView() {
+        try {
+            int saved = getSharedPreferences("nexusos", Context.MODE_PRIVATE).getInt("widget_id", -1);
+            if (saved <= 0) return null;
+            widgetHostLazy();
+            if (widgetMgr == null) return null;
+            AppWidgetProviderInfo info = widgetMgr.getAppWidgetInfo(saved);
+            if (info == null) return null;
+            return widgetHost.createView(this, saved, info);
+        } catch (Throwable t) {
+            print("widget ▸ the saved widget could not be hosted (" + t.getMessage() + ") — 'widget reset' clears it.");
+            return null;
+        }
+    }
+
+    /** Picker/configure finished: persist the binding and open the panel. */
+    private void finishWidgetBind(int id) {
+        try {
+            getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().putInt("widget_id", id).apply();
+            print("widget ▸ hosted and saved — 'widget' reopens its panel any time.");
+            spawnPopup("widget");
+        } catch (Throwable t) {
+            print("widget ▸ binding save failed (" + t.getMessage() + ").");
+        }
     }
 
     // ---------- wifi tracker (real scans only) ----------
@@ -1451,7 +2260,14 @@ public class MainActivity extends Activity {
         try {
             getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().putInt("mode", mode).apply();
         } catch (Exception ex) { /* persistence is a nicety, not a gate */ }
-        applyMode(true);
+        // v0.14: mode switches cut under a ~200ms glitch-wipe — the
+        // deck swap lands at the tear's midpoint, hidden by the slices.
+        if (changed && wipeView != null) {
+            wipeView.startWipe();
+            handler.postDelayed(() -> applyMode(true), 95);
+        } else {
+            applyMode(true);
+        }
         if (changed) {
             print("mode ▸ " + MODE_NAMES[mode] + " — " + MODE_DESCS[mode]);
             if (mode == MODE_HOLO && hudView != null) hudView.playEntry(); // v0.13: entry cinematic on switch-in
@@ -1843,14 +2659,21 @@ public class MainActivity extends Activity {
     }
 
     private void cycleWorld() {
+        // v0.14: a pinned custom background outranks the bundled scenes
+        if (worldView != null && worldView.hasCustom()) {
+            print("world ▸ a custom background is pinned over the scenes — 'background clear' brings the worlds back");
+            return;
+        }
         worldView.next();
         print("world ▸ " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
     }
 
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.7.2 — MODES + TRAY",
-            "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them",
+            "NEXUS OS v0.14 — TRUE LAUNCHER",
+            "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them · 'background' pins yours",
+            "boot: edge drawers ........ ONLINE — LEFT edge swipe = NAV · RIGHT edge swipe = CONTROL CENTER",
+            "boot: home role ........... " + (homeRoleHeld() ? "HELD — Nexus OS is the home app" : "NOT HELD — 'home' asks Android for the role"),
             "boot: system tray ......... ONLINE — the little icons top-right are a menu ('tray')",
             "boot: depth engine ........ " + (sensorOk ? "OK — tilt the phone, windows drift in 3D" : "NO SENSOR — STATIC DEPTH"),
             "boot: inset shield ........ OK — prompt rides above nav + keyboard",
@@ -1915,6 +2738,70 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        // v0.14: HOME role answer — confirmed from isRoleHeld, never assumed
+        if (requestCode == REQ_HOME_ROLE) {
+            print(homeRoleHeld()
+                ? "home ▸ CONFIRMED — Nexus OS holds the HOME role. The home button is ours now."
+                : "home ▸ the chooser closed without handing Nexus OS the HOME role — nothing changed. 'home' asks again any time.");
+            return;
+        }
+        // v0.14: custom background picked
+        if (requestCode == REQ_BACKGROUND && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            android.net.Uri uri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ex) { /* some providers don't persist; the image still applies this session */ }
+            try {
+                getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().putString("custom_bg_uri", uri.toString()).apply();
+            } catch (Exception ex) { /* load below still uses the fresh grant */ }
+            loadCustomBackground();
+            return;
+        }
+        // v0.14: widget picker / configure — fully isolated
+        if (requestCode == REQ_WIDGET_PICK) {
+            try {
+                if (resultCode == RESULT_OK) {
+                    int id = data != null ? data.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId) : pendingWidgetId;
+                    if (id > 0) {
+                        pendingWidgetId = id;
+                        widgetHostLazy();
+                        AppWidgetProviderInfo info = widgetMgr != null ? widgetMgr.getAppWidgetInfo(id) : null;
+                        if (info != null && info.configure != null) {
+                            Intent cfg = new Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE);
+                            cfg.setComponent(info.configure);
+                            cfg.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
+                            startActivityForResult(cfg, REQ_WIDGET_CONFIG);
+                        } else {
+                            finishWidgetBind(id);
+                        }
+                    } else print("widget ▸ the picker returned no widget — nothing hosted.");
+                } else {
+                    if (pendingWidgetId > 0 && widgetHost != null) {
+                        try { widgetHost.deleteAppWidgetId(pendingWidgetId); } catch (Throwable t) { /* already gone */ }
+                    }
+                    pendingWidgetId = -1;
+                    print("widget ▸ picker cancelled — nothing hosted, nothing changed.");
+                }
+            } catch (Throwable t) {
+                print("widget ▸ picker flow failed (" + t.getMessage() + ") — everything else is unaffected.");
+            }
+            return;
+        }
+        if (requestCode == REQ_WIDGET_CONFIG) {
+            try {
+                if (resultCode == RESULT_OK && pendingWidgetId > 0) finishWidgetBind(pendingWidgetId);
+                else {
+                    if (pendingWidgetId > 0 && widgetHost != null) {
+                        try { widgetHost.deleteAppWidgetId(pendingWidgetId); } catch (Throwable t) { /* already gone */ }
+                    }
+                    print("widget ▸ configuration cancelled — nothing hosted.");
+                }
+            } catch (Throwable t) {
+                print("widget ▸ configure flow failed (" + t.getMessage() + ") — everything else is unaffected.");
+            }
+            pendingWidgetId = -1;
+            return;
+        }
         if (requestCode == REQ_WALLPIC && resultCode == RESULT_OK && data != null && data.getData() != null) {
             android.net.Uri uri = data.getData();
             try {
@@ -1943,6 +2830,9 @@ public class MainActivity extends Activity {
             print("bump desk obeys the phone: 'gravity' toggles tilt physics — hold it upright and cards fall to the bottom, tilt to slide them, flick to slosh them like water. drag a card onto the back wall to pin it; drag empty desk to lasso a group.");
             print("bump desk camera + wall: two fingers drag to orbit the camera (double-tap empty desk to reset it); 'picture' hangs a photo framed on the back wall, 'picture clear' takes them down.");
             print("hud wheel: the ring around the reactor is yours — long-press a wheel icon (or 'wheel edit') to change the set; tap an icon in edit mode to swap it, + adds, hold removes; 'wheel add' appends from the terminal, 'wheel reset' restores the default ring. your set persists.");
+            print("drawers: swipe from the LEFT edge for the NAV drawer, from the RIGHT edge for the CONTROL CENTER ('control' works too) — real brightness/volume sliders, torch, wifi/bluetooth/airplane panels, do-not-disturb and auto-rotate with live state. everything reads the device; nothing is a fake toggle.");
+            print("home: 'home' asks Android for the HOME role properly (system chooser) — Nexus OS is a true home replacement. 'background' pins your own image as the backdrop in every mode ('background clear' restores the worlds; a pinned background outranks 'world').");
+            print("apps: long-press any app in the index or search windows for APP INFO / UNINSTALL (real system screens). 'widget' hosts a real Android widget in a floating panel ('widget reset' releases it).");
             print("or just type an app name — matches open in a floating window (and orbit the core on the Holo Deck); tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
         } else if (low.equals("wheel") || low.startsWith("wheel ")) {
@@ -1966,6 +2856,27 @@ public class MainActivity extends Activity {
             } else {
                 print("ERR: wheel takes [edit|add|reset]");
             }
+        } else if (low.equals("home")) {
+            requestHomeRole();
+        } else if (low.equals("control") || low.equals("cc")) {
+            if (ccOpen) closeControlCenter(); else openControlCenter();
+        } else if (low.equals("background") || low.startsWith("background ")) {
+            String arg = low.length() > 11 ? low.substring(11).trim() : "";
+            if (arg.equals("clear")) {
+                clearBackground();
+            } else if (arg.isEmpty()) {
+                if (worldView != null && worldView.hasCustom()) {
+                    print("background ▸ a custom image is pinned right now — pick a new one to replace it, or 'background clear'.");
+                }
+                openBackgroundPicker();
+            } else {
+                print("ERR: background takes [clear] — bare 'background' opens the picker");
+            }
+        } else if (low.equals("widget") || low.startsWith("widget ")) {
+            String arg = low.length() > 7 ? low.substring(7).trim() : "";
+            if (arg.equals("reset")) resetWidget();
+            else if (arg.isEmpty()) openWidget();
+            else print("ERR: widget takes [reset] — bare 'widget' opens the picker or its panel");
         } else if (low.equals("mode") || low.startsWith("mode ")) {
             runModeCommand(low.equals("mode") ? "" : low.substring(5).trim());
         } else if (low.equals("tidy") || low.equals("piles") || low.equals("pile") || low.equals("toss") || low.equals("scatter")) {
@@ -2028,7 +2939,9 @@ public class MainActivity extends Activity {
             spawnPopup("batt");
         } else if (low.equals("world") || low.startsWith("world ")) {
             String arg = low.length() > 6 ? low.substring(6).trim() : "";
-            if (arg.isEmpty()) {
+            if (worldView != null && worldView.hasCustom()) {
+                print("world ▸ a custom background is pinned over the scenes — 'background clear' brings the worlds back");
+            } else if (arg.isEmpty()) {
                 cycleWorld();
             } else {
                 try {
@@ -2072,7 +2985,7 @@ public class MainActivity extends Activity {
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
             print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
-            print("shell  : Nexus OS v0.7.2 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
+            print("shell  : Nexus OS v0.14 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
         } else if (low.equals("about")) {
             print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {
@@ -2093,6 +3006,7 @@ public class MainActivity extends Activity {
         dateView.setText(new SimpleDateFormat("EEEE · MMMM d, yyyy", Locale.US).format(new Date()).toUpperCase(Locale.US));
         telemetryView.setText(telemetryLine());
         refreshTray(); // v0.7.2: tray strip icons/clock (+ panel gauges while open) ride this 1s tick
+        if (ccOpen) refreshControlCenter(false); // v0.14: CC tile labels/readout stay live while open (sliders untouched)
         handler.postDelayed(tick, 1000);
     }
 
@@ -2118,6 +3032,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (ccOpen) { closeControlCenter(); return; } // v0.14: Control Center is a full drawer — Back stows it first
         if (trayOpen) { closeTray(); return; } // v0.7.2: the tray is topmost — Back puts it away first
         if (ghostTermShown) { hideGhostTerminal(); return; } // v0.7.1: Back stows the Ghost terminal first
         if (hudWheelEditing()) { hudWheelEndEdit(); print("wheel ▸ saved — the ring is yours"); return; } // v0.13: Back finishes wheel edit + saves
@@ -2131,6 +3046,8 @@ public class MainActivity extends Activity {
         loadApps();
         resumed = true;
         baseSet = false; // re-baseline the depth engine to the pose in hand
+        // v0.14: widget host listens only while we're on screen (isolated)
+        if (widgetHost != null) { try { widgetHost.startListening(); } catch (Throwable t) { /* host stays dark */ } }
         if (holoCore != null && coreOn && mode == MODE_HOLO && !holoCore.failed()) holoCore.onResume();
         // world + mode engines restart through applyMode (GHOST keeps the
         // world stopped — the camera is the backdrop there)
@@ -2147,6 +3064,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         resumed = false;
+        if (widgetHost != null) { try { widgetHost.stopListening(); } catch (Throwable t) { /* already stopped */ } }
         if (holoCore != null) holoCore.onPause();
         if (worldView != null) worldView.stop();
         // mode engines stop with the activity — above all the GHOST LENS

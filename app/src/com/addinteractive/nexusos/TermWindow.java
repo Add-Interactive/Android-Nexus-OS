@@ -319,6 +319,11 @@ public class TermWindow extends LinearLayout {
                 host.launch(e);
                 close();
             });
+            // v0.14: long-press a target → APP INFO / UNINSTALL menu
+            gv.setOnItemLongClickListener((p, v, pos, id) -> {
+                host.openAppMenu(host.appList().get(pos));
+                return true;
+            });
             addView(gv, new LinearLayout.LayoutParams(-1, 0, 1));
         } else if (kind.equals("mode")) {
             // v0.7 mode picker: six decks, tap one to switch the home screen
@@ -354,6 +359,46 @@ public class TermWindow extends LinearLayout {
                 if (ok) close();
             });
             addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else if (kind.equals("appmenu")) {
+            // v0.14: per-app system menu — APP INFO and UNINSTALL are
+            // real Android flows (details screen / system uninstaller),
+            // launched from here; nothing is faked or done silently.
+            body = null; scroll = null;
+            final MainActivity.AppEntry target = host.appMenuTarget();
+            TextView head = new TextView(host);
+            head.setText(target != null ? "◈ " + target.label : "◈ (app gone)");
+            head.setTextSize(13);
+            head.setTextColor(MainActivity.CYAN);
+            head.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            head.setPadding(dp(10), dp(9), dp(10), dp(3));
+            addView(head);
+            if (target != null) {
+                addView(smallLabel(target.comp.getPackageName()));
+            }
+            addAppMenuRow("▸ LAUNCH", v -> { if (target != null) host.launch(target); close(); });
+            addAppMenuRow("▸ APP INFO", v -> { if (target != null) host.openAppInfo(target); close(); });
+            addAppMenuRow("▸ UNINSTALL", v -> { if (target != null) host.openAppUninstall(target); close(); });
+            addView(smallLabel("APP INFO opens Android's app-details screen;\nUNINSTALL hands off to the system uninstaller."));
+        } else if (kind.equals("widget")) {
+            // v0.14: the hosted Android widget lives in this frame. The
+            // host builds the AppWidgetHost view (fully failure-isolated
+            // there); if it can't, this window shows the honest note the
+            // host printed and stays a plain panel.
+            body = null; scroll = null;
+            FrameLayout holder = new FrameLayout(host);
+            View wv = host.widgetHostView();
+            if (wv != null) {
+                holder.addView(wv, new FrameLayout.LayoutParams(-1, -1));
+            } else {
+                TextView note = new TextView(host);
+                note.setText("widget host unavailable — see the terminal.\n'type 'widget' again to retry the picker.");
+                note.setTextSize(11);
+                note.setTextColor(MainActivity.DIM);
+                note.setTypeface(Typeface.MONOSPACE);
+                note.setPadding(dp(10), dp(10), dp(10), dp(10));
+                holder.addView(note);
+            }
+            addView(holder, new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
             // text kinds: syslog / review / apps
             if (kind.equals("syslog")) {
@@ -388,8 +433,22 @@ public class TermWindow extends LinearLayout {
             case "index":  return "app index — all targets";
             case "mode":   return "mode select — six decks, one OS";
             case "wheelpick": return "wheel ring — pick an app";
+            case "appmenu":  return "app ops — system menu";
+            case "widget":   return "widget host — live panel";
             default:       return kind;
         }
+    }
+
+    /** v0.14: one tappable row of the appmenu window. */
+    private void addAppMenuRow(String label, View.OnClickListener fn) {
+        TextView t = new TextView(host);
+        t.setText(label);
+        t.setTextSize(13);
+        t.setTextColor(MainActivity.PALE);
+        t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        t.setPadding(dp(10), dp(11), dp(10), dp(11));
+        t.setOnClickListener(fn);
+        addView(t);
     }
 
     private TextView smallLabel(String s) {
@@ -652,6 +711,8 @@ public class TermWindow extends LinearLayout {
             exec.setTypeface(Typeface.MONOSPACE);
             row.addView(exec);
             row.setOnClickListener(v -> { host.launch(e); close(); });
+            // v0.14: long-press a result → APP INFO / UNINSTALL menu
+            row.setOnLongClickListener(v -> { host.openAppMenu(e); return true; });
             searchList.addView(row, new LinearLayout.LayoutParams(-1, -2));
         }
     }

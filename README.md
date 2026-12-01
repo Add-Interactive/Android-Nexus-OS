@@ -3,6 +3,71 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.14 — TRUE LAUNCHER
+
+Jeff: *"make this a true android UI replacement, enterprise grade
+system controls, side drawers that swipe from the left and right
+sides, changeable background — everything I can do with the
+Motorola launcher, but cinematic anime style with effects for
+everything."*
+
+- **True HOME replacement**: the manifest declares MAIN + HOME +
+  DEFAULT + LAUNCHER (verified in the packaged APK). `home` — or
+  SET AS HOME in either drawer — requests the role properly:
+  RoleManager's ROLE_HOME intent on Android 10+ (the system shows
+  its chooser), Settings' home screen as fallback, and the result
+  is confirmed from `isRoleHeld` when the chooser returns — never
+  assumed. Back/recents behaviour stays system-handled
+- **Two cinematic edge drawers**, both opened by edge swipe in
+  EVERY mode (20dp edge bands ride above all decks; Bump Desk and
+  Ghost gestures keep the middle of the screen). Each edge glows
+  with a breathing chevron hint until its side is swipe-opened
+  once, then never again:
+  - **LEFT = NAV** (the SYS drawer, restyled to the Rainmeter
+    skins: dot-and-label lists, thin cyan rules): opens with a
+    projector flicker, rows cascade top→bottom, a scanline sweep
+    runs down the panel. Adds CONTROL CENTER, BACKGROUND IMAGE and
+    SET AS HOME doors alongside the old routes
+  - **RIGHT = CONTROL CENTER** (new, its own signature: alpha
+    strobe, magenta glitch-tear bar on the leading edge, sections
+    cascade right→left, switch tiles pop in ease-out-back).
+    Enterprise controls, **all real** — a control either drives
+    the device or deep-links to the genuine system panel:
+    brightness slider (system-wide via Settings.System when the
+    modify-settings grant exists, this-window otherwise, with a
+    GRANT door), media + ring volume sliders (AudioManager, live
+    values), TORCH (CameraManager, system-confirmed state), WIFI
+    (Settings.Panel Wi-Fi), BLUETOOTH (real Bluetooth settings —
+    the Panel API has no Bluetooth action), AIRPLANE (the
+    connectivity panel that carries the toggle), DO NOT DISTURB
+    (real interruption-filter flip once notification-policy
+    access is granted, grant screen before that), AUTO-ROTATE
+    (real Settings.System write, or the grant door), plus doors
+    to Settings, SET AS HOME, BACKGROUND, the tray and NAV. A
+    readout header (battery / WiFi SSID+dBm / RAM) and every tile
+    label are re-read from the device live — no fake toggles
+  - Both drawers, the tray and the Ghost terminal are mutually
+    exclusive; scrim tap, reverse swipe or Back closes
+- **Custom background**: `background` (or either drawer's door)
+  opens the image picker; the chosen image — persistable URI,
+  decoded off-thread and downsampled — becomes the backdrop in
+  ALL modes, pinned over the bundled worlds. `background clear`
+  restores them; `world` politely yields while a custom image is
+  pinned
+- **Motorola-launcher parity**: long-press any app in the index
+  or search windows → APP INFO (Android's app-details screen) and
+  UNINSTALL (the system uninstaller — Android confirms). `widget`
+  best-effort hosts a real Android widget in a floating panel via
+  the system picker (binding persists across restarts;
+  `widget reset` releases it) — the host is fully failure-
+  isolated, so a device that can't host degrades to a terminal
+  note and nothing else is touched
+- **Cinema pass**: mode switches now cut under a ~200ms
+  glitch-wipe (RGB-split slices shear sideways, deck swap hidden
+  at the midpoint); no new surface appears or vanishes instantly.
+  All v0.13 cinema, Bump Desk gravity/pictures/camera, Ghost
+  frost, the tray and the WiFi Tracker's honesty rules are intact
+
 ## v0.13 — THE WHEEL IS YOURS + CINEMATIC HUD
 
 Jeff on the HUD Deck: *"The apps in the center I need to be able to

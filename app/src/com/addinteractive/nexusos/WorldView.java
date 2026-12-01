@@ -38,6 +38,14 @@ public class WorldView extends FrameLayout {
     private boolean running = false;
     private boolean kenFlip = false;
 
+    // v0.14: Jeff's own background image (persistable picker URI, decoded
+    // + downsampled by the host). While set it REPLACES the bundled
+    // scenes entirely — cycling pauses, Ken Burns still drifts it, and
+    // the readability scrim above applies as usual. Clearing it fades
+    // back to the bundled scene the index was on.
+    private Bitmap customBmp;
+    private boolean customOn = false;
+
     public WorldView(Context c) {
         super(c);
         imgA = new ImageView(c);
@@ -57,12 +65,50 @@ public class WorldView extends FrameLayout {
     }
 
     public int index() { return index; }
-    public String name() { return NAMES[index]; }
+    public String name() { return customOn ? "CUSTOM BACKGROUND" : NAMES[index]; }
     public int count() { return RES.length; }
+    public boolean hasCustom() { return customOn; }
+
+    /** Pin Jeff's image as the backdrop in every mode the world shows
+     *  in. The bitmap passed in becomes ours (recycled on replace /
+     *  clear). The bundled bitmap the front slot was showing is freed. */
+    public void setCustomBitmap(Bitmap b) {
+        if (b == null) return;
+        if (customBmp != null && customBmp != b) customBmp.recycle();
+        customBmp = b;
+        customOn = true;
+        ImageView front = frontView();
+        if (aIsFront) { if (bmpA != null) bmpA.recycle(); bmpA = null; }
+        else { if (bmpB != null) bmpB.recycle(); bmpB = null; }
+        front.animate().cancel();
+        front.setImageBitmap(b);
+        front.setAlpha(1f);
+        kenBurns(front);
+    }
+
+    /** Return to the bundled anime scenes (crossfade to the current
+     *  index); the custom bitmap is recycled once the fade lands. */
+    public void clearCustomBitmap() {
+        if (!customOn) return;
+        customOn = false;
+        final Bitmap old = customBmp;
+        customBmp = null;
+        crossfadeTo(index);
+        if (old != null) handler.postDelayed(() -> { if (!old.isRecycled()) old.recycle(); }, FADE_MS + 150);
+    }
 
     public void start() {
         if (running) return;
         running = true;
+        if (customOn && customBmp != null) {
+            // v0.14: a custom background was pinned before the world
+            // started — it owns the front layer, no bundled decode.
+            frontView().setImageBitmap(customBmp);
+            frontView().setAlpha(1f);
+            kenBurns(frontView());
+            handler.postDelayed(cycle, CYCLE_MS);
+            return;
+        }
         if (bmpA == null && bmpB == null) {
             bmpA = decode(RES[index]);
             imgA.setImageBitmap(bmpA);
@@ -102,6 +148,7 @@ public class WorldView extends FrameLayout {
     };
 
     private void advance() {
+        if (customOn) return; // Jeff's image is pinned — the scenes wait
         index = (index + 1) % RES.length;
         crossfadeTo(index);
     }
