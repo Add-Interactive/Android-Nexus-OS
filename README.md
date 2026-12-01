@@ -3,6 +3,39 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.13 — THE WHEEL IS YOURS + CINEMATIC HUD
+
+Jeff on the HUD Deck: *"The apps in the center I need to be able to
+add and change those, also need this to be more cinematic — add
+animation effects."*
+
+- **The app wheel is editable and persistent**: the ring around the
+  reactor now holds *your* set (package names saved in
+  SharedPreferences; first run keeps the old first-16 default,
+  uninstalled apps skip silently). **Long-press any wheel icon** —
+  or type `wheel edit` — for edit mode: icons jiggle, the ring
+  pulses, and a hint line + DONE pill appear. Tap an icon to swap
+  it via the app picker, tap the magenta **+** slot to add (max
+  20, icon size adapts to the count), hold an icon to remove it
+  (min 4). DONE, a tap on the core, or Back saves and exits; edit
+  mode never launches apps. Terminal: `wheel add` appends from the
+  picker, `wheel reset` restores the default ring
+- **Entry cinematic** (~1.4s, on boot into the deck and every
+  switch into it): the reactor rings spin up from rest, an
+  ignition flash fires with a shockwave ring, the gauge arcs sweep
+  from zero to their real values, wheel icons cascade in around
+  the ring, and the link lists + dock fade in last. Any tap snaps
+  straight to the final state
+- **Launch flourish**: tapping a wheel or dock icon swells it with
+  an expanding shockwave ring and the reactor pulses back — the
+  launch intent fires immediately, the flourish is pure theatre
+- **Idle cinema**: bright energy pulses ride the reactor rings, a
+  slow radar sweep brightens wheel icons as it passes, gauge tips
+  shimmer, the clock readout tears in a brief RGB glitch every
+  ~20–40s, and a fast spin trails motion ghosts. All of it rides
+  the deck's existing draw loop and stops off-screen; gauges and
+  clock stay real throughout
+
 ## v0.12 — HUD DECK + PORTRAIT LOCK
 
 Jeff sent three Rainmeter hacker skins (the Black Rock Shooter app

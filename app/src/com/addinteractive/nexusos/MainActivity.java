@@ -727,6 +727,7 @@ public class MainActivity extends Activity {
         else if (kind.equals("mem")) { winW = dp(330); winH = dp(330); }  // visual composition + text needs the room
         else if (kind.equals("batt")) { winW = dp(320); winH = dp(320); } // ring gauge + history + readouts
         else if (kind.equals("mode")) { winW = dp(320); winH = dp(400); } // seven deck rows + descriptions
+        else if (kind.equals("wheelpick")) { winW = dp(320); winH = dp(380); } // v0.13: HUD wheel app picker
         if (layerW > 0) winW = Math.min(winW, Math.max(dp(220), layerW - dp(16)));
         int left = dp(12) + (popSpawnCount % 3) * dp(26);
         int top = dp(76) + (popSpawnCount % 3) * dp(36);
@@ -1182,11 +1183,27 @@ public class MainActivity extends Activity {
             || low.equals("apps") || low.equals("ls") || low.equals("list") || low.equals("hide")
             || low.equals("wifi") || low.equals("world") || low.startsWith("world ")
             || low.equals("core")
+            || low.equals("wheel") || low.startsWith("wheel ")
             || low.equals("mode") || low.startsWith("mode ")
             || low.equals("tray")
             || low.equals("mem") || low.equals("memory") || low.equals("batt")
             || low.equals("pop") || low.startsWith("pop ");
     }
+
+    // ---------- HUD wheel bridge (v0.13) ----------
+    /** Slot the open wheelpick window is editing: >= 0 replaces that
+     *  wheel slot, -1 appends. Set by openWheelPicker before spawning. */
+    private int wheelPickSlot = -2;
+    void openWheelPicker(int slot) {
+        wheelPickSlot = slot;
+        spawnPopup("wheelpick");
+    }
+    int wheelPickSlot() { return wheelPickSlot; }
+    boolean hudWheelReplace(int slot, AppEntry e) { return hudView != null && hudView.wheelReplace(slot, e); }
+    boolean hudWheelAppend(AppEntry e) { return hudView != null && hudView.wheelAppend(e); }
+    boolean hudWheelRemove(int slot) { return hudView != null && hudView.wheelRemove(slot); }
+    boolean hudWheelEditing() { return hudView != null && hudView.isEditMode(); }
+    void hudWheelEndEdit() { if (hudView != null) hudView.setEditMode(false); }
 
     void launch(AppEntry e) {
         try {
@@ -1437,6 +1454,7 @@ public class MainActivity extends Activity {
         applyMode(true);
         if (changed) {
             print("mode ▸ " + MODE_NAMES[mode] + " — " + MODE_DESCS[mode]);
+            if (mode == MODE_HOLO && hudView != null) hudView.playEntry(); // v0.13: entry cinematic on switch-in
             if (mode == MODE_GHOST && !cameraPermissionGranted()) {
                 print("ghost lens: the see-through feed needs the CAMERA permission — requesting it now.");
                 print("ghost lens: the feed never leaves the screen; nothing is recorded or stored.");
@@ -1924,8 +1942,30 @@ public class MainActivity extends Activity {
             print("bump desk: full-screen desktop, icons + input only — 'tidy' grids the cards, 'piles' stacks them, 'toss' scatters them; drag to throw, tap to launch.");
             print("bump desk obeys the phone: 'gravity' toggles tilt physics — hold it upright and cards fall to the bottom, tilt to slide them, flick to slosh them like water. drag a card onto the back wall to pin it; drag empty desk to lasso a group.");
             print("bump desk camera + wall: two fingers drag to orbit the camera (double-tap empty desk to reset it); 'picture' hangs a photo framed on the back wall, 'picture clear' takes them down.");
+            print("hud wheel: the ring around the reactor is yours — long-press a wheel icon (or 'wheel edit') to change the set; tap an icon in edit mode to swap it, + adds, hold removes; 'wheel add' appends from the terminal, 'wheel reset' restores the default ring. your set persists.");
             print("or just type an app name — matches open in a floating window (and orbit the core on the Holo Deck); tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
+        } else if (low.equals("wheel") || low.startsWith("wheel ")) {
+            String arg = low.length() > 6 ? low.substring(6).trim() : "";
+            if (hudView == null) {
+                print("wheel ▸ the HUD deck is not built yet");
+            } else if (arg.equals("edit")) {
+                if (mode != MODE_HOLO) print("the wheel lives on the HOLO DECK — 'mode holo' first, then 'wheel edit'.");
+                else {
+                    hudView.setEditMode(true);
+                    print("wheel ▸ EDIT MODE — tap an icon to change it · + adds · hold an icon to remove · DONE (or the core, or Back) finishes");
+                }
+            } else if (arg.equals("add")) {
+                print("wheel ▸ pick an app to add to the ring (" + hudView.wheelCount() + "/" + HudDeckView.WHEEL_MAX + " aboard)");
+                openWheelPicker(-1);
+            } else if (arg.equals("reset")) {
+                hudView.resetWheel();
+                print("wheel ▸ reset to the default ring (" + hudView.wheelCount() + " apps)");
+            } else if (arg.isEmpty()) {
+                print("wheel ▸ " + hudView.wheelCount() + " apps on the ring — 'wheel edit' changes them on the deck, 'wheel add' appends, 'wheel reset' restores defaults. or long-press any wheel icon.");
+            } else {
+                print("ERR: wheel takes [edit|add|reset]");
+            }
         } else if (low.equals("mode") || low.startsWith("mode ")) {
             runModeCommand(low.equals("mode") ? "" : low.substring(5).trim());
         } else if (low.equals("tidy") || low.equals("piles") || low.equals("pile") || low.equals("toss") || low.equals("scatter")) {
@@ -2080,6 +2120,7 @@ public class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (trayOpen) { closeTray(); return; } // v0.7.2: the tray is topmost — Back puts it away first
         if (ghostTermShown) { hideGhostTerminal(); return; } // v0.7.1: Back stows the Ghost terminal first
+        if (hudWheelEditing()) { hudWheelEndEdit(); print("wheel ▸ saved — the ring is yours"); return; } // v0.13: Back finishes wheel edit + saves
         if (!popups.isEmpty()) { popups.get(popups.size() - 1).close(); return; }
         if (drawerOpen) toggleDrawer(false);
         // a launcher does not exit on Back
@@ -2113,6 +2154,7 @@ public class MainActivity extends Activity {
         if (ghostView != null) ghostView.deactivate();
         if (carouselView != null) carouselView.setActive(false);
         if (constellationView != null) constellationView.setActive(false);
+        if (hudView != null) hudView.setActive(false); // v0.13: stop the HUD draw loop (and its cinema) off-screen
         if (sensorMgr != null) sensorMgr.unregisterListener(sensorListener);
     }
 

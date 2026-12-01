@@ -332,6 +332,28 @@ public class TermWindow extends LinearLayout {
                 close();
             });
             addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else if (kind.equals("wheelpick")) {
+            // v0.13: HUD wheel app picker — slot >= 0 replaces that wheel
+            // slot (with a REMOVE row on top), slot -1 appends. A refused
+            // pick (duplicate / full ring / floor) keeps the window open
+            // so another app can be chosen.
+            body = null; scroll = null;
+            final int slot = host.wheelPickSlot();
+            ListView lv = new ListView(host);
+            lv.setDividerHeight(dp(1));
+            lv.setPadding(dp(4), dp(4), dp(4), dp(4));
+            lv.setAdapter(new WheelPickAdapter(slot));
+            lv.setOnItemClickListener((p, v, pos, id) -> {
+                int off = slot >= 0 ? 1 : 0;
+                if (slot >= 0 && pos == 0) {
+                    if (host.hudWheelRemove(slot)) close();
+                    return;
+                }
+                MainActivity.AppEntry e = host.appList().get(pos - off);
+                boolean ok = slot >= 0 ? host.hudWheelReplace(slot, e) : host.hudWheelAppend(e);
+                if (ok) close();
+            });
+            addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
             // text kinds: syslog / review / apps
             if (kind.equals("syslog")) {
@@ -365,6 +387,7 @@ public class TermWindow extends LinearLayout {
             case "search": return "query: ";
             case "index":  return "app index — all targets";
             case "mode":   return "mode select — six decks, one OS";
+            case "wheelpick": return "wheel ring — pick an app";
             default:       return kind;
         }
     }
@@ -665,6 +688,54 @@ public class TermWindow extends LinearLayout {
             name.setText((pos + 1) + " · " + host.modeName(pos) + (current ? "  ◂ ACTIVE" : ""));
             name.setTextColor(current ? MainActivity.MAGENTA : MainActivity.CYAN);
             desc.setText(host.modeDesc(pos));
+            return row;
+        }
+    }
+
+    /** v0.13 wheel picker rows: an optional REMOVE row (type 0, only
+     *  when replacing a slot) over every launchable app (type 1,
+     *  icon + label), read live from the host's app list. */
+    class WheelPickAdapter extends BaseAdapter {
+        private final int slot;
+        WheelPickAdapter(int slot) { this.slot = slot; }
+        private boolean hasRemove() { return slot >= 0; }
+        public int getCount() { return (hasRemove() ? 1 : 0) + host.appList().size(); }
+        public Object getItem(int i) { return i; }
+        public long getItemId(int i) { return i; }
+        @Override public int getItemViewType(int pos) { return hasRemove() && pos == 0 ? 0 : 1; }
+        @Override public int getViewTypeCount() { return 2; }
+        public View getView(int pos, View cv, ViewGroup parent) {
+            if (getItemViewType(pos) == 0) {
+                TextView t;
+                if (cv instanceof TextView) t = (TextView) cv; else {
+                    t = new TextView(host);
+                    t.setTextSize(12.5f);
+                    t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                    t.setPadding(dp(10), dp(11), dp(10), dp(11));
+                }
+                t.setText("✕  REMOVE THIS SLOT FROM THE WHEEL");
+                t.setTextColor(MainActivity.MAGENTA);
+                return t;
+            }
+            MainActivity.AppEntry e = host.appList().get(pos - (hasRemove() ? 1 : 0));
+            LinearLayout row;
+            if (cv instanceof LinearLayout) row = (LinearLayout) cv; else {
+                row = new LinearLayout(host);
+                row.setOrientation(HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(6), dp(10), dp(6));
+                ImageView iv = new ImageView(host);
+                iv.setLayoutParams(new LinearLayout.LayoutParams(dp(30), dp(30)));
+                row.addView(iv);
+                TextView lab = new TextView(host);
+                lab.setTextSize(12);
+                lab.setTextColor(MainActivity.PALE);
+                lab.setTypeface(Typeface.MONOSPACE);
+                lab.setPadding(dp(10), 0, 0, 0);
+                row.addView(lab);
+            }
+            ((ImageView) row.getChildAt(0)).setImageDrawable(e.icon);
+            ((TextView) row.getChildAt(1)).setText(e.label);
             return row;
         }
     }
