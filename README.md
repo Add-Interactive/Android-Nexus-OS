@@ -3,6 +3,64 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.15 — LIVING WORLD
+
+Jeff: *"wire it up"* — the Nexus Alive animated backgrounds now
+play inside Nexus OS as living backdrops behind the decks.
+
+- **Video backdrop engine** (in `WorldView`): a `TextureView` +
+  `MediaPlayer` layer sits exactly where the world art sits —
+  under every deck and window, with the same per-mode dim and the
+  same readability scrim, so the UI stays readable over motion.
+  The player is **muted** (volume pinned to zero, no audio focus
+  ever requested). Scenes **rotate on completion** — each Nexus
+  Alive scene is one minute, so the world changes about once a
+  minute — with a calm **~600ms crossfade** between scenes
+  (fade out ~300ms, swap, fade in ~300ms). `alive next` advances
+  manually with the same crossfade. If the living set was ON, the
+  world is already moving behind the HUD ignition cinematic at
+  boot.
+- **Lifecycle discipline**: playback runs only while the app is
+  visible AND the world layer is shown — it pauses with
+  `onPause`, and pauses in **GHOST LENS** (the camera owns the
+  backdrop there), resuming on return. The player is released
+  cleanly on destroy.
+- **Honest failure**: any playback failure (missing/corrupt
+  file, codec, player error) latches, falls back **silently to
+  the still scenes**, and prints exactly one honest line to the
+  terminal. No fake scenes — only real files ever play.
+- **The living set** (rotation order: bundled first, then
+  imports):
+  - **3 bundled starters** ride in the APK's assets so it lives
+    out of the box — Den · Rainy Lounge, Orbital · Cupola,
+    Abyssal · Whale Lounge (540×960 phone cuts). On first run
+    they're extracted to `filesDir/alive-bundled/` and played
+    from file.
+  - **Import your own**: `alive add` — or the **LIVING
+    BACKGROUNDS** door in either drawer — opens the system video
+    picker (multiple selection). Chosen videos are **COPIED**
+    into `filesDir/alive/`: persistable URI grants don't survive
+    every reboot, a copy does. Originals are never touched.
+  - `alive list` prints the set with sizes and what's playing;
+    `alive clear` deletes the imported copies (bundled starters
+    remain); `alive off` returns to stills; `alive on`
+    re-activates. The on/off flag and the import list persist in
+    the `nexusos` prefs.
+- **Precedence** (persisted, and stated in `help`): **living
+  video > custom photo background > bundled still scenes**.
+  Turning living OFF restores whichever still layer was there.
+  Picking a photo while living is ON pins the photo and says so
+  in the terminal — it shows when living turns off; nothing
+  surprise-switches.
+- **Battery honesty**: living backgrounds cost more battery
+  than stills — a looping video decoder never sleeps. That's
+  printed in `help` and in the `alive off` reply, and it's why
+  `alive off` exists.
+
+Everything from v0.14 and earlier is unchanged: both edge
+drawers, the Control Center, the editable wheel and its cinema,
+widgets, Bump Desk, Ghost Lens, the tray, portrait lock.
+
 ## v0.14 — TRUE LAUNCHER
 
 Jeff: *"make this a true android UI replacement, enterprise grade

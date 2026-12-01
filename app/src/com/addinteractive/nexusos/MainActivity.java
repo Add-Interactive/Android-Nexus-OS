@@ -64,17 +64,22 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.Set;
 
 /** Nexus OS v0.5 — HOLO DECK.
  *  Jeff handed over creative control: "a totally new 3d experience…
@@ -199,7 +204,22 @@ import java.util.Random;
  *  Long-press in the index/search windows opens APP INFO /
  *  UNINSTALL (real system flows). 'widget' best-effort hosts a real
  *  Android widget in a floating panel behind total failure
- *  isolation. Mode switches cut under a 200ms glitch-wipe. */
+ *  isolation. Mode switches cut under a 200ms glitch-wipe.
+ *  v0.15 LIVING WORLD (Jeff: "wire it up"): the Nexus Alive
+ *  animated backgrounds play as the backdrop. WorldView gains a
+ *  muted TextureView + MediaPlayer layer UNDER the stills, same
+ *  scrim/dim treatment; scenes rotate on completion (~1/min) with
+ *  a ~600ms crossfade; playback lives and dies with the world's
+ *  own start/stop (paused onPause and in GHOST LENS, released on
+ *  destroy), and any failure latches back to the stills with ONE
+ *  honest terminal line. The set: 3 bundled one-minute starters
+ *  (assets → filesDir/alive-bundled/) + imports COPIED into
+ *  filesDir/alive/ by 'alive add' / the drawers' LIVING
+ *  BACKGROUNDS doors (copies survive reboots; originals untouched).
+ *  'alive on/off/list/next/clear' run the set; precedence is
+ *  living video > pinned photo > bundled stills, and picking a
+ *  photo while living is on says so instead of surprise-switching.
+ *  Battery honesty is printed, not hidden: living costs more. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -298,6 +318,8 @@ public class MainActivity extends Activity {
     private static final int WIDGET_HOST_ID = 7117;
     private static final int REQ_WIDGET_PICK = 80;
     private static final int REQ_WIDGET_CONFIG = 81;
+    // v0.15: living-background import picker (videos are COPIED in)
+    private static final int REQ_ALIVE = 82;
     private int pendingWidgetId = -1;
 
     private List<AppEntry> apps = new ArrayList<>();
@@ -355,6 +377,7 @@ public class MainActivity extends Activity {
         applyMode(false); // lay the persisted deck out before the boot log rolls
         bootSequence();
         loadCustomBackground(); // v0.14: Jeff's backdrop, if one is pinned
+        initAlive();            // v0.15: the living world, if it's on
         tickClock();
     }
 
@@ -1207,7 +1230,7 @@ public class MainActivity extends Activity {
         d.addView(col);
         TextView dTitle = tv("╔ NEXUS CONTROL", 16, CYAN, true);
         col.addView(dTitle); drawerRows.add(dTitle);
-        TextView dSub = tv("╚ nav drawer · left edge · v0.14", 11, DIM, true);
+        TextView dSub = tv("╚ nav drawer · left edge · v0.15", 11, DIM, true);
         col.addView(dSub); drawerRows.add(dSub);
         View rule0 = drawerRule(); col.addView(rule0); drawerRows.add(rule0);
         addDrawerItem(col, "▸ CONTROL CENTER", v -> { toggleDrawer(false); openControlCenter(); });
@@ -1219,6 +1242,7 @@ public class MainActivity extends Activity {
         addDrawerItem(col, "▸ BATTERY", v -> { toggleDrawer(false); spawnPopup("batt"); });
         addDrawerItem(col, "▸ NEXT WORLD", v -> { toggleDrawer(false); cycleWorld(); });
         addDrawerItem(col, "▸ BACKGROUND IMAGE", v -> { toggleDrawer(false); openBackgroundPicker(); });
+        addDrawerItem(col, "▸ LIVING BACKGROUNDS", v -> { toggleDrawer(false); openAlivePicker(); });
         addDrawerItem(col, "▸ TERMINAL", v -> { toggleDrawer(false); if (mode == MODE_GHOST) showGhostTerminal(); else termIn.requestFocus(); });
         View rule1 = drawerRule(); col.addView(rule1); drawerRows.add(rule1);
         addDrawerItem(col, "▸ ANDROID SETTINGS", v -> startActivity(new Intent(Settings.ACTION_SETTINGS)));
@@ -1464,6 +1488,7 @@ public class MainActivity extends Activity {
         ccDoor(col, "▸ SETTINGS", v -> { closeControlCenter(); startActivity(new Intent(Settings.ACTION_SETTINGS)); });
         ccDoor(col, "▸ SET AS HOME", v -> { closeControlCenter(); requestHomeRole(); });
         ccDoor(col, "▸ BACKGROUND IMAGE", v -> { closeControlCenter(); openBackgroundPicker(); });
+        ccDoor(col, "▸ LIVING BACKGROUNDS", v -> { closeControlCenter(); openAlivePicker(); });
         ccDoor(col, "▸ SYSTEM TRAY", v -> { closeControlCenter(); openTray(); });
         ccDoor(col, "▸ NAV DRAWER", v -> { closeControlCenter(); toggleDrawer(true); });
         ccDoor(col, "▸ TERMINAL", v -> { closeControlCenter(); if (mode == MODE_GHOST) showGhostTerminal(); else termIn.requestFocus(); });
@@ -1791,6 +1816,7 @@ public class MainActivity extends Activity {
             || low.equals("mode") || low.startsWith("mode ")
             || low.equals("home") || low.equals("control") || low.equals("cc")
             || low.equals("background") || low.startsWith("background ")
+            || low.equals("alive") || low.startsWith("alive ")
             || low.equals("widget") || low.startsWith("widget ")
             || low.equals("tray")
             || low.equals("mem") || low.equals("memory") || low.equals("batt")
@@ -1921,6 +1947,241 @@ public class MainActivity extends Activity {
                 }
             });
         }).start();
+    }
+
+    // ---------- v0.15 LIVING WORLD (Nexus Alive scenes) ----------
+    /** The living set, in rotation order: the 3 bundled starters
+     *  (assets, extracted to filesDir/alive-bundled/ on first run —
+     *  MediaPlayer can't play straight out of the APK's assets on
+     *  every path, files it can), then Jeff's imported scenes
+     *  (COPIES in filesDir/alive/ — a copy survives reboots and
+     *  revoked grants; the original is never touched).
+     *  Precedence: living video > pinned photo > bundled stills. */
+    private static final String[] BUNDLED_ALIVE_FILES = {
+        "alive_den_lounge.mp4", "alive_orbital_cupola.mp4", "alive_abyssal_lounge.mp4"
+    };
+    private static final String[] BUNDLED_ALIVE_NAMES = {
+        "DEN · RAINY LOUNGE", "ORBITAL · CUPOLA", "ABYSSAL · WHALE LOUNGE"
+    };
+
+    private File aliveDir() {
+        File d = new File(getFilesDir(), "alive");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private File aliveBundledDir() {
+        File d = new File(getFilesDir(), "alive-bundled");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private boolean aliveOnPref() {
+        try {
+            return getSharedPreferences("nexusos", Context.MODE_PRIVATE).getBoolean("alive_on", true);
+        } catch (Exception ex) { return true; }
+    }
+
+    private void setAliveOnPref(boolean on) {
+        try {
+            getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().putBoolean("alive_on", on).apply();
+        } catch (Exception ex) { /* the session state below still lands */ }
+    }
+
+    private List<String> aliveImportNames() {
+        List<String> out = new ArrayList<>();
+        try {
+            Set<String> set = getSharedPreferences("nexusos", Context.MODE_PRIVATE)
+                .getStringSet("alive_imports", new HashSet<>());
+            if (set != null) out.addAll(set);
+        } catch (Exception ex) { /* an unreadable set reads as empty */ }
+        Collections.sort(out);
+        return out;
+    }
+
+    private String aliveDisplayName(String filename) {
+        String n = filename;
+        int dot = n.lastIndexOf('.');
+        if (dot > 0) n = n.substring(0, dot);
+        return n.replace('_', ' ').replace('-', ' ').trim().toUpperCase(Locale.US);
+    }
+
+    /** Wire the living layer: failure reporting, bundled extraction,
+     *  then hand WorldView the current set + the persisted on/off. */
+    private void initAlive() {
+        if (worldView == null) return;
+        worldView.setAliveListener(why -> print(
+            "alive ▸ playback failed (" + why + ") — the still worlds take over. "
+            + "the scene files are kept: 'alive on' retries, 'alive list' shows the set."));
+        if (bundledAliveReady()) {
+            applyAliveSet();
+        } else {
+            // first run: pull the starters out of the APK on a side
+            // thread, then join the rotation when they land
+            new Thread(() -> {
+                copyBundledAlive();
+                handler.post(this::applyAliveSet);
+            }).start();
+        }
+    }
+
+    private boolean bundledAliveReady() {
+        File bd = aliveBundledDir();
+        for (String name : BUNDLED_ALIVE_FILES) {
+            File f = new File(bd, name);
+            if (!f.exists() || f.length() == 0) return false;
+        }
+        return true;
+    }
+
+    private void copyBundledAlive() {
+        File bd = aliveBundledDir();
+        byte[] buf = new byte[65536];
+        for (String name : BUNDLED_ALIVE_FILES) {
+            File out = new File(bd, name);
+            if (out.exists() && out.length() > 0) continue;
+            try (InputStream in = getAssets().open("alive/" + name);
+                 OutputStream os = new FileOutputStream(out)) {
+                int r;
+                while ((r = in.read(buf)) > 0) os.write(buf, 0, r);
+            } catch (Exception ex) {
+                // a starter that won't extract simply never joins the
+                // set — applyAliveSet only admits files that exist
+                if (out.exists() && out.length() == 0) out.delete();
+            }
+        }
+    }
+
+    /** Rebuild the rotation from disk + prefs and hand it down. */
+    private void applyAliveSet() {
+        if (worldView == null) return;
+        List<File> files = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        File bd = aliveBundledDir();
+        for (int i = 0; i < BUNDLED_ALIVE_FILES.length; i++) {
+            File f = new File(bd, BUNDLED_ALIVE_FILES[i]);
+            if (f.exists() && f.length() > 0) { files.add(f); names.add(BUNDLED_ALIVE_NAMES[i]); }
+        }
+        File ad = aliveDir();
+        for (String n : aliveImportNames()) {
+            File f = new File(ad, n);
+            if (f.exists() && f.length() > 0) { files.add(f); names.add(aliveDisplayName(n)); }
+        }
+        worldView.setAliveSet(files, names);
+        worldView.setAliveOn(aliveOnPref());
+    }
+
+    /** Import picker: videos only, multiple allowed. Chosen files are
+     *  COPIED into the app (see copyAliveImports) — persistable URI
+     *  grants don't survive every reboot, a copy does. */
+    void openAlivePicker() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType("video/*");
+        pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(pick, REQ_ALIVE);
+            print("alive ▸ pick one or more videos — they are COPIED into Nexus OS (copies survive reboots; your originals stay untouched) and join the living rotation.");
+        } catch (Exception ex) {
+            print("alive ▸ no video picker available on this device.");
+        }
+    }
+
+    private String aliveSourceName(Uri uri, int fallbackIdx) {
+        String name = null;
+        try (android.database.Cursor cur = getContentResolver().query(
+                uri, new String[]{ android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cur != null && cur.moveToFirst()) name = cur.getString(0);
+        } catch (Exception ex) { /* fall through to a generated name */ }
+        if (name == null || name.trim().isEmpty()) name = "scene-" + (fallbackIdx + 1) + ".mp4";
+        name = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (name.isEmpty()) name = "scene-" + (fallbackIdx + 1) + ".mp4";
+        return name;
+    }
+
+    /** Copy the picked videos into filesDir/alive/ off the UI thread,
+     *  then register them (prefs) and refresh the rotation. */
+    private void copyAliveImports(final List<Uri> uris) {
+        print("alive ▸ copying " + uris.size() + " video(s) into Nexus OS…");
+        new Thread(() -> {
+            File ad = aliveDir();
+            List<String> copied = new ArrayList<>();
+            int failed = 0;
+            byte[] buf = new byte[65536];
+            for (int i = 0; i < uris.size(); i++) {
+                Uri uri = uris.get(i);
+                String name = aliveSourceName(uri, i);
+                File out = new File(ad, name);
+                int k = 2;
+                while (out.exists()) { // never overwrite an earlier import
+                    int dot = name.lastIndexOf('.');
+                    String base = dot > 0 ? name.substring(0, dot) : name;
+                    String ext = dot > 0 ? name.substring(dot) : "";
+                    out = new File(ad, base + " (" + k++ + ")" + ext);
+                }
+                boolean ok = false;
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream os = new FileOutputStream(out)) {
+                    if (in == null) throw new java.io.IOException("source unreadable");
+                    int r;
+                    while ((r = in.read(buf)) > 0) os.write(buf, 0, r);
+                    ok = out.length() > 0;
+                } catch (Exception ex) { ok = false; }
+                if (ok) copied.add(out.getName());
+                else { failed++; if (out.exists()) out.delete(); }
+            }
+            final List<String> doneCopied = new ArrayList<>(copied);
+            final int doneFailed = failed;
+            handler.post(() -> {
+                if (!doneCopied.isEmpty()) {
+                    try {
+                        Set<String> set = new HashSet<>(aliveImportNames());
+                        set.addAll(doneCopied);
+                        getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit()
+                            .putStringSet("alive_imports", set).apply();
+                    } catch (Exception ex) { /* the copies are on disk; list still reads them via prefs next boot — this boot, refresh from the set we have */ }
+                    applyAliveSet();
+                }
+                if (doneFailed > 0) print("alive ▸ " + doneFailed + " video(s) could not be copied in — skipped, nothing else changed.");
+                if (!doneCopied.isEmpty()) {
+                    print("alive ▸ copied " + doneCopied.size() + " scene(s) in — the living set now holds "
+                        + (worldView != null ? worldView.aliveCount() : doneCopied.size())
+                        + ". copies live inside Nexus OS, so they survive reboots. 'alive list' shows the rotation.");
+                    if (!aliveOnPref()) print("alive ▸ note: living is OFF — 'alive on' starts the rotation.");
+                } else if (doneFailed == 0) {
+                    print("alive ▸ nothing was copied — the set is unchanged.");
+                }
+            });
+        }).start();
+    }
+
+    private void printAliveList() {
+        if (worldView == null) { print("alive ▸ the world is not built yet"); return; }
+        List<File> files = worldView.aliveSceneFiles();
+        List<String> names = worldView.aliveSceneNames();
+        print("alive ▸ LIVING SET — " + files.size() + " scene(s) · living is " + (aliveOnPref() ? "ON" : "OFF")
+            + (worldView.isAliveActive() ? " · playing: " + worldView.aliveSceneName() : ""));
+        for (int i = 0; i < files.size(); i++) {
+            print("  " + (i + 1) + ". " + names.get(i) + " — " + fmtBytes(files.get(i).length())
+                + (worldView.isAliveActive() && i == worldView.aliveIndex() ? "  ◂ playing" : ""));
+        }
+        if (files.isEmpty()) print("  (empty — 'alive add' imports your own scenes; the 3 starters ride with the OS)");
+        print("  precedence: living video > pinned photo > bundled stills · living costs more battery than stills — 'alive off' is the cure");
+    }
+
+    private void clearAliveImports() {
+        int n = 0;
+        File ad = aliveDir();
+        for (String name : aliveImportNames()) {
+            File f = new File(ad, name);
+            if (f.exists() && f.delete()) n++;
+        }
+        try {
+            getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().remove("alive_imports").apply();
+        } catch (Exception ex) { /* the files are gone either way */ }
+        applyAliveSet();
+        print("alive ▸ cleared " + n + " imported scene(s) — the 3 bundled starters stay aboard. 'alive add' imports more.");
     }
 
     // ---------- v0.14 APP MENU (long-press in index / search) ----------
@@ -2659,6 +2920,11 @@ public class MainActivity extends Activity {
     }
 
     private void cycleWorld() {
+        // v0.15: the living layer outranks every still layer
+        if (worldView != null && worldView.isAliveActive()) {
+            print("world ▸ the LIVING world is playing over the still scenes — 'alive next' changes the scene, 'alive off' brings the stills back");
+            return;
+        }
         // v0.14: a pinned custom background outranks the bundled scenes
         if (worldView != null && worldView.hasCustom()) {
             print("world ▸ a custom background is pinned over the scenes — 'background clear' brings the worlds back");
@@ -2670,8 +2936,9 @@ public class MainActivity extends Activity {
 
     private void bootSequence() {
         String[] lines = {
-            "NEXUS OS v0.14 — TRUE LAUNCHER",
+            "NEXUS OS v0.15 — LIVING WORLD",
             "boot: gizmo world ......... OK · 6 backdrops · 'world' cycles them · 'background' pins yours",
+            "boot: living world ........ " + (aliveOnPref() ? "ON — Nexus Alive scenes move behind the decks ('alive' runs the set)" : "OFF — still backdrops stand ('alive on' wakes the living world)"),
             "boot: edge drawers ........ ONLINE — LEFT edge swipe = NAV · RIGHT edge swipe = CONTROL CENTER",
             "boot: home role ........... " + (homeRoleHeld() ? "HELD — Nexus OS is the home app" : "NOT HELD — 'home' asks Android for the role"),
             "boot: system tray ......... ONLINE — the little icons top-right are a menu ('tray')",
@@ -2755,6 +3022,25 @@ public class MainActivity extends Activity {
                 getSharedPreferences("nexusos", Context.MODE_PRIVATE).edit().putString("custom_bg_uri", uri.toString()).apply();
             } catch (Exception ex) { /* load below still uses the fresh grant */ }
             loadCustomBackground();
+            // v0.15: precedence is living > photo — say so, don't surprise-switch
+            if (aliveOnPref() && worldView != null && worldView.aliveCount() > 0) {
+                print("background ▸ note: the LIVING world is on top right now — your photo is pinned underneath and shows the moment living turns off ('alive off').");
+            }
+            return;
+        }
+        // v0.15: living-background import — the picks are COPIED in
+        if (requestCode == REQ_ALIVE && resultCode == RESULT_OK && data != null) {
+            List<Uri> uris = new ArrayList<>();
+            if (data.getClipData() != null) {
+                for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                    Uri u = data.getClipData().getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) { copyAliveImports(uris); return; }
+            print("alive ▸ the picker returned nothing — the set is unchanged.");
             return;
         }
         // v0.14: widget picker / configure — fully isolated
@@ -2832,6 +3118,7 @@ public class MainActivity extends Activity {
             print("hud wheel: the ring around the reactor is yours — long-press a wheel icon (or 'wheel edit') to change the set; tap an icon in edit mode to swap it, + adds, hold removes; 'wheel add' appends from the terminal, 'wheel reset' restores the default ring. your set persists.");
             print("drawers: swipe from the LEFT edge for the NAV drawer, from the RIGHT edge for the CONTROL CENTER ('control' works too) — real brightness/volume sliders, torch, wifi/bluetooth/airplane panels, do-not-disturb and auto-rotate with live state. everything reads the device; nothing is a fake toggle.");
             print("home: 'home' asks Android for the HOME role properly (system chooser) — Nexus OS is a true home replacement. 'background' pins your own image as the backdrop in every mode ('background clear' restores the worlds; a pinned background outranks 'world').");
+            print("living world: 'alive' runs the Nexus Alive animated scenes as your backdrop — 3 one-minute starters ride aboard (Den lounge, Orbital cupola, Abyssal whale lounge). 'alive add' imports your own videos — COPIED into the OS, so they survive reboots; 'alive next' skips a scene, 'alive list' shows the set, 'alive clear' removes imports (starters stay), 'alive off' returns to stills. precedence: living video > pinned photo > bundled stills. honest cost: living backgrounds burn more battery than stills — that's what 'alive off' is for.");
             print("apps: long-press any app in the index or search windows for APP INFO / UNINSTALL (real system screens). 'widget' hosts a real Android widget in a floating panel ('widget reset' releases it).");
             print("or just type an app name — matches open in a floating window (and orbit the core on the Holo Deck); tap one to launch.");
             print("wifi is our first app: tap a contact to lock on, CONNECT joins it (Android asks approval), TRACK hunts its signal, CHANNELS maps congestion.");
@@ -2871,6 +3158,37 @@ public class MainActivity extends Activity {
                 openBackgroundPicker();
             } else {
                 print("ERR: background takes [clear] — bare 'background' opens the picker");
+            }
+        } else if (low.equals("alive") || low.startsWith("alive ")) {
+            String arg = low.length() > 6 ? low.substring(6).trim() : "";
+            if (arg.equals("on")) {
+                setAliveOnPref(true);
+                if (worldView != null) worldView.setAliveOn(true);
+                print(worldView != null && worldView.aliveCount() > 0
+                    ? "alive ▸ LIVING WORLD ON — " + worldView.aliveCount() + " scene(s) rotate behind the decks, a new one about every minute. 'alive off' returns to the stills."
+                    : "alive ▸ ON, but the living set is empty — 'alive add' imports scenes (3 starters ride with the OS).");
+            } else if (arg.equals("off")) {
+                setAliveOnPref(false);
+                if (worldView != null) worldView.setAliveOn(false);
+                print("alive ▸ LIVING WORLD OFF — the still backdrop is back (your pinned photo if one is set, else the bundled worlds). living video costs more battery than stills; that's what 'off' is for.");
+            } else if (arg.equals("add")) {
+                openAlivePicker();
+            } else if (arg.equals("next")) {
+                if (worldView != null && worldView.isAliveActive()) {
+                    worldView.aliveNext();
+                    print("alive ▸ next scene ▸ " + worldView.aliveSceneName());
+                } else print("alive ▸ nothing is playing — 'alive on' starts the living world first.");
+            } else if (arg.equals("list")) {
+                printAliveList();
+            } else if (arg.equals("clear")) {
+                clearAliveImports();
+            } else if (arg.isEmpty()) {
+                print("alive ▸ living world is " + (aliveOnPref() ? "ON" : "OFF") + " — "
+                    + (worldView != null ? worldView.aliveCount() : 0) + " scene(s) in the set"
+                    + (worldView != null && worldView.isAliveActive() ? " · playing: " + worldView.aliveSceneName() : "")
+                    + ". commands: alive on · alive off · alive add · alive list · alive next · alive clear. precedence: living video > pinned photo > bundled stills.");
+            } else {
+                print("ERR: alive takes [on|off|add|list|next|clear]");
             }
         } else if (low.equals("widget") || low.startsWith("widget ")) {
             String arg = low.length() > 7 ? low.substring(7).trim() : "";
@@ -2939,7 +3257,9 @@ public class MainActivity extends Activity {
             spawnPopup("batt");
         } else if (low.equals("world") || low.startsWith("world ")) {
             String arg = low.length() > 6 ? low.substring(6).trim() : "";
-            if (worldView != null && worldView.hasCustom()) {
+            if (worldView != null && worldView.isAliveActive()) {
+                print("world ▸ the LIVING world is playing over the still scenes — 'alive next' changes the scene, 'alive off' brings the stills back");
+            } else if (worldView != null && worldView.hasCustom()) {
                 print("world ▸ a custom background is pinned over the scenes — 'background clear' brings the worlds back");
             } else if (arg.isEmpty()) {
                 cycleWorld();
@@ -2985,7 +3305,7 @@ public class MainActivity extends Activity {
             print("uptime : " + uptimeStr());
             print("apps   : " + apps.size() + " installed launch targets (sealed)");
             print("world  : " + worldView.name() + " (" + (worldView.index() + 1) + "/" + worldView.count() + ")");
-            print("shell  : Nexus OS v0.14 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
+            print("shell  : Nexus OS v0.15 · mode " + MODE_NAMES[mode] + " · Add Interactive Studio");
         } else if (low.equals("about")) {
             print("Nexus OS — Gizmo's world, living in your phone. By Add Interactive Studio.");
         } else if (low.equals("clear") || low.equals("cls")) {
@@ -3077,6 +3397,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (worldView != null) worldView.releaseAlive(); // v0.15: the living player is released for real
         if (scanReceiverRegistered) {
             try { unregisterReceiver(scanReceiver); } catch (Exception ex) { /* already gone */ }
             scanReceiverRegistered = false;
