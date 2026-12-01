@@ -3,6 +3,26 @@
 **The future of Android UI** — a cinematic, hacker-style home-screen replacement
 (launcher) by **Add Interactive Studio**.
 
+## v0.12 — HUD DECK + PORTRAIT LOCK
+
+Jeff sent three Rainmeter hacker skins (the Black Rock Shooter app
+wheel, a cyan full-HUD skin, the Miku HUD) — *"make the Holo Deck
+like this"* — and one rule: **portrait only, no rotation.**
+
+- **Holo Deck is now the HUD Deck**: a glowing reactor at center
+  with counter-rotating rings and the real clock in the core; an
+  **app wheel** around it (drag to spin with inertia, tap to
+  launch); **gauge arcs with real data** — battery %, RAM %,
+  storage %; dot-and-label **link lists** wired to real popups
+  (syslog, memory, battery, EQ, WiFi tracker, modes, index), the
+  SYS drawer and the tray; a **date medallion**, battery-temp /
+  uptime / WiFi panels, and a bottom **dock** (phone, messages,
+  web, camera — resolved from what's installed — plus all-apps)
+- The OpenGL core and orbit ring retire from this deck (code stays
+  in the tree); `core` now toggles the reactor
+- **The whole app is portrait-locked** in the manifest — it never
+  rotates again
+
 ## v0.11 — CAMERA + WALL PICTURES
 
 More BumpTop, per Jeff: orbit the camera, and put pictures on the

@@ -154,7 +154,16 @@ import java.util.Random;
  *  persists), and 'picture' hangs picker photos framed on the back
  *  wall via persistable URI grants (REQ_WALLPIC + onActivityResult
  *  below; URIs in the shared 'bumpdesk' prefs), 'picture clear'
- *  takes them down. */
+ *  takes them down.
+ *  v0.12 HUD DECK (Jeff's Rainmeter references — BRS wheel, cyan
+ *  full-HUD skin, Miku HUD): MODE_HOLO is now HudDeckView — reactor
+ *  with the real clock, spinnable app wheel, REAL gauge arcs
+ *  (battery/RAM/storage), dot-and-label link lists to real popups,
+ *  date medallion, battery-temp/uptime/WiFi panels, and an
+ *  installed-apps dock. The GL core + orbit ring retire (classes
+ *  stay in the tree); 'core' toggles the reactor; HOLO's terminal
+ *  slims to the standard strip and the old header block retires.
+ *  And the whole app is PORTRAIT-LOCKED now (manifest), per Jeff. */
 public class MainActivity extends Activity {
     static final int BG = Color.rgb(2, 6, 8);
     static final int CYAN = Color.rgb(0, 229, 255);
@@ -183,7 +192,7 @@ public class MainActivity extends Activity {
         "HOLO DECK", "GHOST LENS", "CAROUSEL", "CONSTELLATION", "GRID DECK", "CONSOLE", "BUMP DESK"
     };
     static final String[] MODE_DESCS = {
-        "the original — world art, holographic core, orbiting search icons",
+        "HUD Deck: reactor, app wheel, live gauges — the anime hacker command deck",
         "see-through phone: live camera + every app on a rotating 3D sphere",
         "apps on a spinning 3D cylinder band — drag, fling, tap to launch",
         "apps as glowing star-nodes on a chart — tap a star, tap again to launch",
@@ -203,6 +212,7 @@ public class MainActivity extends Activity {
     private ConstellationView constellationView;
     private GridDeckView gridDeckView;
     private BumpDeckView bumpView;
+    private HudDeckView hudView;
     private static final int REQ_WALLPIC = 77;
     private boolean drawerOpen = false;
     // ---- v0.7.1 GHOST LENS full-screen chrome ----
@@ -499,6 +509,9 @@ public class MainActivity extends Activity {
         bumpView = new BumpDeckView(this);
         bumpView.setVisibility(View.GONE);
         modeBody.addView(bumpView, new FrameLayout.LayoutParams(-1, -1));
+        hudView = new HudDeckView(this);
+        hudView.setVisibility(View.GONE);
+        modeBody.addView(hudView, new FrameLayout.LayoutParams(-1, -1));
 
         // Terminal panel
         LinearLayout term = new LinearLayout(this);
@@ -694,7 +707,7 @@ public class MainActivity extends Activity {
      *  ordinary window instead of failing. Depths are (re)assigned
      *  back-to-front after each spawn so the front window always tilts
      *  the most. */
-    private TermWindow spawnPopup(String kind) {
+    TermWindow spawnPopup(String kind) {
         boolean special = kind.equals("search") || kind.equals("index");
         if (popups.size() >= MAX_POPUPS) {
             if (!special) { print("pop: max " + MAX_POPUPS + " windows aloft — seal one with ✕ first"); return null; }
@@ -734,7 +747,6 @@ public class MainActivity extends Activity {
         });
         w.start();
         w.materialize(); // v0.5: projector flicker-in instead of a plain fade
-        if (kind.equals("index") && orbitRing != null && mode == MODE_HOLO) orbitRing.show(apps);
         if (!kind.equals("search")) print("pop ▸ " + w.getTitleText() + " — drag its title bar · ✕ or Back seals it");
         return w;
     }
@@ -1104,7 +1116,10 @@ public class MainActivity extends Activity {
         col.addView(t);
     }
 
-    private void toggleDrawer(boolean open) {
+    /** HUD deck TRAY link: the tray toggle without the terminal. */
+    void hudToggleTray() { if (trayOpen) closeTray(); else openTray(); }
+
+    void toggleDrawer(boolean open) {
         if (open) closeTray(); // v0.7.2: tray and drawer never share the screen
         drawerOpen = open;
         scrim.setVisibility(open ? View.VISIBLE : View.GONE);
@@ -1146,9 +1161,8 @@ public class MainActivity extends Activity {
         }
         List<AppEntry> hits = searchApps(q);
         searchWindow.setSearchResults(q, hits);
-        // v0.5: the top matches also take orbit around the holo core —
-        // a HOLO DECK flourish; other decks keep the plain window list
-        if (orbitRing != null && mode == MODE_HOLO) orbitRing.show(hits);
+        // v0.12: search matches live in the search window alone — the
+        // orbit ring retired with the GL core.
     }
 
     private void sealSearch() {
@@ -1461,8 +1475,8 @@ public class MainActivity extends Activity {
         titleBase = "  NEXUS OS // " + MODE_NAMES[mode];
         if (hudTitle != null) hudTitle.setText(titleBase);
 
-        boolean fullTerm = mode == MODE_HOLO || mode == MODE_CONSOLE;
-        if (headerBlock != null) headerBlock.setVisibility(mode == MODE_HOLO ? View.VISIBLE : View.GONE);
+        boolean fullTerm = mode == MODE_CONSOLE;
+        if (headerBlock != null) headerBlock.setVisibility(View.GONE); // v0.12: the HUD deck carries its own clock/date/telemetry
         if (modeBody != null) modeBody.setVisibility(fullTerm ? View.GONE : View.VISIBLE);
         // v0.7.1: GHOST hides the shell chrome and moves the terminal
         // into its slide-up overlay; every other deck restores it.
@@ -1481,7 +1495,7 @@ public class MainActivity extends Activity {
                 case MODE_GRID: statusLine.setText("▸ GRID DECK · EVERY APP, ONE TAP"); break;
                 case MODE_CONSOLE: statusLine.setText("▸ CONSOLE · TERMINAL ONLY"); break;
                 case MODE_BUMP: statusLine.setText("▸ BUMP DESK · PHYSICS DESK — THROW SOMETHING"); break;
-                default: statusLine.setText("▸ HOLO DECK ONLINE · ICONS SEALED — TYPE TO SEARCH · MATCHES ORBIT THE CORE");
+                default: statusLine.setText("▸ HUD DECK ONLINE · SPIN THE WHEEL · GAUGES ARE LIVE");
             }
         }
 
@@ -1494,21 +1508,23 @@ public class MainActivity extends Activity {
             } else {
                 worldView.setVisibility(View.VISIBLE);
                 worldView.setAlpha(mode == MODE_CONSOLE ? 0.18f : mode == MODE_CAROUSEL ? 0.5f
-                    : mode == MODE_GRID ? 0.35f : mode == MODE_CONSTELLATION ? 0.8f : mode == MODE_BUMP ? 0.3f : 1f);
+                    : mode == MODE_GRID ? 0.35f : mode == MODE_CONSTELLATION ? 0.8f : mode == MODE_BUMP ? 0.3f
+                    : mode == MODE_HOLO ? 0.5f : 1f);
                 if (resumed) worldView.start();
             }
         }
-        // the GL core belongs to HOLO DECK alone
+        // v0.12: the GL core + orbit ring retire — the HUD deck (canvas
+        // reactor + app wheel) is the HOLO presentation now. The GL
+        // classes stay in the tree, unused, in case Jeff wants them back.
         if (holoCore != null) {
-            if (mode == MODE_HOLO && coreOn && !holoCore.failed()) {
-                holoCore.setVisibility(View.VISIBLE);
-                if (resumed) holoCore.onResume();
-            } else {
-                holoCore.onPause();
-                holoCore.setVisibility(View.GONE);
-            }
+            holoCore.onPause();
+            holoCore.setVisibility(View.GONE);
         }
-        if (orbitRing != null && mode != MODE_HOLO) orbitRing.hide();
+        if (orbitRing != null) orbitRing.hide();
+        if (hudView != null) {
+            hudView.setVisibility(mode == MODE_HOLO ? View.VISIBLE : View.GONE);
+            hudView.setActive(mode == MODE_HOLO && resumed);
+        }
 
         // per-deck engines: exactly one runs, and only while resumed
         boolean run = resumed;
@@ -1837,7 +1853,7 @@ public class MainActivity extends Activity {
             if (mode != MODE_HOLO) { print("◈ " + MODE_NAMES[mode] + " ONLINE — 'mode' switches decks."); return; }
             if (holoCore != null && coreOn && !holoCore.failed()) {
                 holoCore.materialize();
-                print("◈ HOLO DECK ONLINE — holographic core projected. 'core' toggles it.");
+                print("◈ HUD DECK ONLINE — reactor projected, wheel loaded, gauges live. 'core' toggles the reactor.");
             } else {
                 print("◈ holo projectors unavailable on this device — deck continues without the core.");
             }
@@ -1946,19 +1962,10 @@ public class MainActivity extends Activity {
         } else if (low.equals("tray")) {
             if (trayOpen) closeTray(); else openTray();
         } else if (low.equals("core")) {
-            if (mode != MODE_HOLO) print("core lives on the HOLO DECK — toggling it now; 'mode holo' to see it.");
             coreOn = !coreOn;
-            if (holoCore != null) {
-                if (coreOn && mode == MODE_HOLO) {
-                    holoCore.setVisibility(View.VISIBLE);
-                    holoCore.onResume();
-                    holoCore.materialize();
-                } else {
-                    holoCore.onPause();
-                    holoCore.setVisibility(View.GONE);
-                }
-            }
-            print(coreOn ? "holo core ▸ PROJECTED" : "holo core ▸ SEALED — the deck goes dark");
+            if (hudView != null) hudView.setReactorOn(coreOn);
+            print(coreOn ? "reactor ▸ ONLINE — rings turning, core lit" : "reactor ▸ SEALED — the HUD deck goes dark");
+            if (mode != MODE_HOLO) print("(the reactor lives on the HOLO DECK — 'mode holo' to see it)");
         } else if (low.equals("pop") || low.startsWith("pop ")) {
             String arg = low.equals("pop") ? "" : low.substring(4).trim();
             String kind;
